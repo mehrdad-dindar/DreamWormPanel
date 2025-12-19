@@ -1,8 +1,12 @@
 {
   "resources/css/app.css": {
-    "file": "assets/app-Cmii6Pwv.css",
+    "file": "assets/app-Dp04KOBg.css",
     "src": "resources/css/app.css",
     "isEntry": true
+  },
+  "resources/images/login_bg.webp": {
+    "file": "assets/login_bg-DUrp_nrF.webp",
+    "src": "resources/images/login_bg.webp"
   },
   "resources/js/app.js": {
     "file": "assets/app-l0sNRNKZ.js",
