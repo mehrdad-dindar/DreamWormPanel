@@ -10,7 +10,8 @@ class ChatMemoryService
     public const MAX_TURNS = 5;
 
     public function rememberTurn(
-        int $telegramId,
+        string $platform,
+        int $externalUserId,
         ?User $user,
         ?string $hashtag,
         string $userMessage,
@@ -19,7 +20,8 @@ class ChatMemoryService
     ): void {
         ChatMemory::create([
             'user_id' => $user?->id,
-            'telegram_id' => $telegramId,
+            'platform' => $platform,
+            'telegram_id' => $externalUserId,
             'role' => 'user',
             'hashtag' => $hashtag,
             'content' => mb_substr($userMessage, 0, 1500),
@@ -28,31 +30,40 @@ class ChatMemoryService
 
         ChatMemory::create([
             'user_id' => $user?->id,
-            'telegram_id' => $telegramId,
+            'platform' => $platform,
+            'telegram_id' => $externalUserId,
             'role' => 'assistant',
             'hashtag' => $hashtag,
             'content' => mb_substr($assistantReply, 0, 1500),
         ]);
 
-        $keepIds = ChatMemory::query()
-            ->where('telegram_id', $telegramId)
-            ->latest('id')
-            ->limit(self::MAX_TURNS * 2)
-            ->pluck('id');
+        $scope = ChatMemory::query();
+        if ($user) {
+            $scope->where('user_id', $user->id);
+        } else {
+            $scope->where('platform', $platform)->where('telegram_id', $externalUserId);
+        }
+
+        $keepIds = (clone $scope)->latest('id')->limit(self::MAX_TURNS * 2)->pluck('id');
 
         if ($keepIds->isNotEmpty()) {
-            ChatMemory::query()
-                ->where('telegram_id', $telegramId)
-                ->whereNotIn('id', $keepIds)
-                ->delete();
+            (clone $scope)->whereNotIn('id', $keepIds)->delete();
         }
     }
 
-    public function getRecentTurnsText(int $telegramId): string
+    public function getRecentTurnsText(?User $user, ?string $platform = null, ?int $externalUserId = null): string
     {
-        $records = ChatMemory::query()
-            ->where('telegram_id', $telegramId)
-            ->latest('id')
+        $query = ChatMemory::query();
+
+        if ($user) {
+            $query->where('user_id', $user->id);
+        } elseif ($platform && $externalUserId) {
+            $query->where('platform', $platform)->where('telegram_id', $externalUserId);
+        } else {
+            return 'سابقه مکالمه قبلی ثبت نشده است.';
+        }
+
+        $records = $query->latest('id')
             ->limit(self::MAX_TURNS * 2)
             ->get()
             ->reverse()
