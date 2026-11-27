@@ -2,25 +2,28 @@
 
 namespace Database\Seeders;
 
-use Illuminate\Database\Console\Seeds\WithoutModelEvents;
+use App\Models\User;
 use Illuminate\Database\Seeder;
-use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
 
 class RoleSeeder extends Seeder
 {
-    /**
-     * Run the database seeds.
-     */
     public function run(): void
     {
-        Role::create([
-            "name" => "customer",
-            "guard_name" => "web",
-        ]);
-        Role::create([
-            "name" => "panel_user",
-            "guard_name" => "web",
-        ]);
+        $roles = [
+            'customer',
+            'panel_user',
+            User::ROLE_SUPERVISOR,
+            User::ROLE_SALES,
+            User::ROLE_TEAM,
+            User::ROLE_PARTNER,
+        ];
+
+        foreach ($roles as $role) {
+            Role::firstOrCreate([
+                'name' => $role,
+                'guard_name' => 'web',
+            ]);
+        }
     }
 }

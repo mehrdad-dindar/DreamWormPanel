@@ -2,8 +2,12 @@
 
 namespace App\Filament\Resources\Transactions\Schemas;
 
+use App\Models\Transaction;
+use App\Support\JalaliHelper;
 use emmanpbarrameda\FilamentTakePictureField\Forms\Components\TakePicture;
+use Filament\Forms\Components\DatePicker;
 use Filament\Forms\Components\Hidden;
+use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\ToggleButtons;
@@ -34,12 +38,26 @@ class TransactionForm
                                     ->numeric()
                                     ->required(),
                                 ToggleButtons::make('type')
-                                    ->inline()
-                                    ->default(0)
-                                    ->boolean(__('income'),__('expense')),
-                                TextInput::make('category')
                                     ->translateLabel()
-                                    ->maxLength(255),
+                                    ->inline()
+                                    ->default(Transaction::TYPE_EXPENSE)
+                                    ->options(Transaction::typeLabels())
+                                    ->colors([
+                                        Transaction::TYPE_INCOME => 'success',
+                                        Transaction::TYPE_EXPENSE => 'danger',
+                                        Transaction::TYPE_CAPITAL_INJECTION => 'info',
+                                    ])
+                                    ->required(),
+                                Select::make('category')
+                                    ->translateLabel()
+                                    ->options(Transaction::categoryOptions())
+                                    ->searchable()
+                                    ->native(false),
+                                DatePicker::make('transaction_date')
+                                    ->label('تاریخ تراکنش')
+                                    ->jalali()
+                                    ->default(JalaliHelper::today())
+                                    ->required(),
                                 Textarea::make('description')
                                     ->translateLabel()
                                     ->columnSpanFull(),
@@ -55,11 +73,13 @@ class TransactionForm
                                     ->showCameraSelector(false)
                                     ->aspect('9:16')
                                     ->imageQuality(80)
-                                    ->shouldDeleteOnEdit(false)
+                                    ->shouldDeleteOnEdit(false),
                             ]),
                     ]),
                 Hidden::make('user_id')
                     ->default(auth()->id()),
+                Hidden::make('source')
+                    ->default('panel'),
             ]);
     }
 }

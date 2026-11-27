@@ -3,23 +3,122 @@
 namespace Database\Seeders;
 
 use App\Models\User;
-use Illuminate\Database\Console\Seeds\WithoutModelEvents;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Facades\Hash;
+use Spatie\Permission\Models\Role;
 
 class UserSeeder extends Seeder
 {
-    /**
-     * Run the database seeds.
-     */
     public function run(): void
     {
-        $user = User::create([
-            'name' => 'Mehrdad',
-            'phone' => '09191903665',
-            'email' => 'mehrdad.dindar@live.com',
-            'password' => Hash::make("123456789"),
-        ]);
-        $user->assignRole('super_admin');
+        $requiredRoles = [
+            'super_admin',
+            User::ROLE_SUPERVISOR,
+            User::ROLE_SALES,
+            User::ROLE_TEAM,
+            User::ROLE_PARTNER,
+        ];
+
+        foreach ($requiredRoles as $roleName) {
+            Role::firstOrCreate([
+                'name' => $roleName,
+                'guard_name' => 'web',
+            ]);
+        }
+
+        $defaultPassword = (string) env('TEAM_DEFAULT_PASSWORD', 'DreamWorm@1405');
+
+        $members = [
+            [
+                'match' => [
+                    'phone' => env('TEAM_MEHRDAD_PHONE', '09191903665'),
+                ],
+                'attributes' => [
+                    'name' => 'Mehrdad',
+                    'persian_name' => 'مهرداد',
+                    'email' => env('TEAM_MEHRDAD_EMAIL', 'mehrdad.dindar@live.com'),
+                    'telegram_id' => $this->nullableInt(env('TEAM_MEHRDAD_TELEGRAM_ID')),
+                    'telegram_username' => $this->nullableString(env('TEAM_MEHRDAD_TELEGRAM_USERNAME')),
+                ],
+                'roles' => [
+                    'super_admin',
+                    User::ROLE_SUPERVISOR,
+                    User::ROLE_PARTNER,
+                ],
+            ],
+            [
+                'match' => [
+                    'name' => 'Kasra',
+                ],
+                'attributes' => [
+                    'persian_name' => 'کسرا',
+                    'phone' => $this->nullableString(env('TEAM_KASRA_PHONE')),
+                    'email' => $this->nullableString(env('TEAM_KASRA_EMAIL')),
+                    'telegram_id' => $this->nullableInt(env('TEAM_KASRA_TELEGRAM_ID')),
+                    'telegram_username' => $this->nullableString(env('TEAM_KASRA_TELEGRAM_USERNAME')),
+                ],
+                'roles' => [
+                    User::ROLE_TEAM,
+                    User::ROLE_PARTNER,
+                ],
+            ],
+            [
+                'match' => [
+                    'name' => 'Yousef',
+                ],
+                'attributes' => [
+                    'persian_name' => 'یوسف',
+                    'phone' => $this->nullableString(env('TEAM_YOUSEF_PHONE')),
+                    'email' => $this->nullableString(env('TEAM_YOUSEF_EMAIL')),
+                    'telegram_id' => $this->nullableInt(env('TEAM_YOUSEF_TELEGRAM_ID')),
+                    'telegram_username' => $this->nullableString(env('TEAM_YOUSEF_TELEGRAM_USERNAME')),
+                ],
+                'roles' => [
+                    User::ROLE_SALES,
+                    User::ROLE_TEAM,
+                    User::ROLE_PARTNER,
+                ],
+            ],
+        ];
+
+        foreach ($members as $member) {
+            $user = User::where($member['match'])->first();
+
+            if (! $user && ! empty($member['attributes']['email'])) {
+                $user = User::where('email', $member['attributes']['email'])->first();
+            }
+
+            $payload = array_merge($member['match'], array_filter(
+                $member['attributes'],
+                fn ($value) => ! is_null($value)
+            ));
+
+            if ($user) {
+                $user->update($payload);
+            } else {
+                $payload['password'] = Hash::make($defaultPassword);
+                $user = User::create($payload);
+            }
+
+            $user->syncRoles($member['roles']);
+        }
+    }
+
+    private function nullableInt(mixed $value): ?int
+    {
+        if (is_null($value) || trim((string) $value) === '') {
+            return null;
+        }
+
+        return (int) $value;
+    }
+
+    private function nullableString(mixed $value): ?string
+    {
+        if (is_null($value) || trim((string) $value) === '') {
+            return null;
+        }
+
+        return ltrim(trim((string) $value), '@');
     }
 }

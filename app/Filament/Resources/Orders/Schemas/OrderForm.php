@@ -12,21 +12,17 @@ use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\Toggle;
-use Filament\Infolists\Components\KeyValueEntry;
 use Filament\Notifications\Notification;
 use Filament\Schemas\Components\Fieldset;
 use Filament\Schemas\Components\Grid;
 use Filament\Schemas\Components\Section;
-use Filament\Schemas\Components\UnorderedList;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Components\Utilities\Set;
 use Filament\Schemas\Schema;
 use Filament\Support\RawJs;
 use Illuminate\Support\HtmlString;
-use InvalidArgumentException;
 use Throwable;
 use ToneGabes\Filament\Icons\Enums\Phosphor;
-use function Pest\Laravel\get;
 
 class OrderForm
 {
@@ -55,21 +51,21 @@ class OrderForm
                                                     ->reactive()
                                                     ->live()
                                                     ->native(false)
-                                                    ->helperText(fn($state) => Product::find($state)->helperText ?? '')
+                                                    ->helperText(fn ($state) => Product::find($state)?->helperText ?? '')
                                                     ->afterStateUpdated(function ($state, Set $set, Get $get) {
                                                         if (is_null($state)) {
                                                             return null;
                                                         }
-                                                        if (!$get('custom_price')) {
-                                                            $product = rescue(fn() => Product::findOrFail($get('product_id')));
-                                                            $set('price', $product->price ?? 0 * (float)($get('quantity') ?? 1));
+                                                        if (! $get('custom_price')) {
+                                                            $product = rescue(fn () => Product::findOrFail($get('product_id')));
+                                                            $set('price', round(($product->price ?? 0) * (float) ($get('quantity') ?? 1)));
                                                         }
                                                     })
                                                     ->relationship('product', 'name'),
                                                 TextInput::make('quantity')
                                                     ->translateLabel()
                                                     ->prefixIcon(Phosphor::ScalesDuotone)
-                                                    ->hidden(fn(Get $get) => is_null($get('product_id')))
+                                                    ->hidden(fn (Get $get) => is_null($get('product_id')))
                                                     ->numeric()
                                                     ->default(1)
                                                     ->step(0.05)
@@ -79,9 +75,9 @@ class OrderForm
                                                         if (is_null($state)) {
                                                             return null;
                                                         }
-                                                        if (!$get('custom_price')) {
-                                                            $product = rescue(fn() => Product::findOrFail($get('product_id')));
-                                                            $set('price', round(($product->price ?? 0) * (float)($get('quantity') ?? 1)));
+                                                        if (! $get('custom_price')) {
+                                                            $product = rescue(fn () => Product::findOrFail($get('product_id')));
+                                                            $set('price', round(($product->price ?? 0) * (float) ($get('quantity') ?? 1)));
                                                         }
                                                     })
                                                     ->label(__('Quantity')),
@@ -91,36 +87,35 @@ class OrderForm
                                                     ->dehydrated()
                                                     ->default(0),
                                                 TextInput::make('price')
-                                                    ->hidden(fn(Get $get) => is_null($get('product_id')))
+                                                    ->hidden(fn (Get $get) => is_null($get('product_id')))
                                                     ->prefixActions([
                                                         Action::make('edit_price')
-                                                            ->hidden(fn(Get $get) => $get('custom_price'))
+                                                            ->hidden(fn (Get $get) => $get('custom_price'))
                                                             ->translateLabel()
                                                             ->icon(Phosphor::PencilLineDuotone)
                                                             ->action(function (Set $set) {
                                                                 $set('custom_price', 1);
                                                             }),
                                                         Action::make('discard_price')
-                                                            ->hidden(fn(Get $get) => !$get('custom_price'))
+                                                            ->hidden(fn (Get $get) => ! $get('custom_price'))
                                                             ->translateLabel()
                                                             ->icon(Phosphor::XDuotone)
                                                             ->action(function (Set $set, Get $get) {
-                                                                $product = rescue(fn() => Product::findOrFail($get('product_id')));
+                                                                $product = rescue(fn () => Product::findOrFail($get('product_id')));
                                                                 $set('custom_price', 0);
-                                                                $set('price', $product->price ?? 0 * (float)($get('quantity') ?? 1));
+                                                                $set('price', round(($product->price ?? 0) * (float) ($get('quantity') ?? 1)));
                                                             }),
                                                     ])
                                                     ->suffix('تومان')
                                                     ->reactive()
                                                     ->live(onBlur: true)
-                                                    ->readOnly(fn(Get $get) => !$get('custom_price'))
+                                                    ->readOnly(fn (Get $get) => ! $get('custom_price'))
                                                     ->mask(RawJs::make('$money($input)'))
-                                                    ->suffix('تومان')
-                                                    ->mutateStateForValidationUsing(fn($state) => (int)str_replace(',', '', $state))
-                                                    ->mutateDehydratedStateUsing(fn($state) => (int)str_replace(',', '', $state))
+                                                    ->mutateStateForValidationUsing(fn ($state) => (int) str_replace(',', '', $state))
+                                                    ->mutateDehydratedStateUsing(fn ($state) => (int) str_replace(',', '', $state))
                                                     ->numeric()
                                                     ->label(__('Unit Price')),
-                                            ])->columns(3)
+                                            ])->columns(3),
                                     ])
                                     ->columnSpanFull(),
                             ])
@@ -153,7 +148,7 @@ class OrderForm
                                                             ->prefixIcon(Phosphor::PhoneDuotone)
                                                             ->live()
                                                             ->reactive()
-                                                            ->unique(table: "users", column: "phone", ignoreRecord: true)
+                                                            ->unique(table: 'users', column: 'phone', ignoreRecord: true)
                                                             ->rules([
                                                                 'regex:/^0[1-9][0-9]\d{8}$/',
                                                             ])
@@ -167,19 +162,20 @@ class OrderForm
                                                 try {
                                                     $user = User::create($data);
                                                     $user->assignRole('customer');
+
                                                     return $user->id;
-                                                } catch (\Throwable $e) {
+                                                } catch (Throwable $e) {
                                                     Notification::make()
-                                                        ->title($e->getCode())
+                                                        ->title((string) $e->getCode())
                                                         ->body($e->getMessage())
                                                         ->icon(Phosphor::WarningDuotone)
-                                                        ->send()
-                                                        ->danger();
+                                                        ->danger()
+                                                        ->send();
+
                                                     return 0;
                                                 }
-
                                             })
-                                            ->createOptionAction(fn($action) => $action->modalWidth('sm'))
+                                            ->createOptionAction(fn ($action) => $action->modalWidth('sm'))
                                             ->required(),
                                         Fieldset::make('Deliver type')
                                             ->translateLabel()
@@ -193,13 +189,13 @@ class OrderForm
                                                     ->reactive()
                                                     ->dehydrated(),
                                                 Textarea::make('address')
-                                                    ->required(fn(Get $get) => !$get('deliver_type'))
+                                                    ->required(fn (Get $get) => ! $get('deliver_type'))
                                                     ->live()
                                                     ->translateLabel()
                                                     ->columnSpanFull()
                                                     ->dehydrated()
-                                                    ->hidden(fn(Get $get) => $get('deliver_type')),
-                                            ])
+                                                    ->hidden(fn (Get $get) => $get('deliver_type')),
+                                            ]),
                                     ]),
                                 Hidden::make('price'),
                                 Section::make('صورت حساب')
@@ -217,9 +213,10 @@ class OrderForm
                                             ->content(function (Get $get, Set $set) {
                                                 $result = self::getInvoice($get);
                                                 $set('price', $result['total']);
+
                                                 return $result['html'];
                                             }),
-                                    ])
+                                    ]),
                             ]),
                     ]),
             ]);
@@ -227,51 +224,53 @@ class OrderForm
 
     private static function getInvoice(Get $get): array
     {
-        if (!count($get("items"))) {
+        if (! count($get('items'))) {
             return [
                 'total' => 0,
-                'html' => "موارد سفارش خالی هست !"];
+                'html' => 'موارد سفارش خالی هست !',
+            ];
         }
-        $html = "";
+
+        $html = '';
         $total = 0;
 
-        foreach ($get("items") as $item) {
-            if (is_null($item["product_id"]) || empty($item["quantity"])) {
+        foreach ($get('items') as $item) {
+            if (is_null($item['product_id']) || empty($item['quantity'])) {
                 continue;
             }
             $price = str_replace(',', '', $item['price']);
             if (blank($price)) {
                 continue;
             }
-            $total += (int)$price;
+            $total += (int) $price;
             $html .= "<div class='flex justify-between items-center'>";
-            $product = Product::findOrFail($item["product_id"]);
+            $product = Product::findOrFail($item['product_id']);
             if ($item['quantity'] < 1) {
-                $html .= "<span>" . $product?->name . " (" . $item['quantity'] * 1000 . " گرم)</span>";
+                $html .= '<span>' . $product?->name . ' (' . ($item['quantity'] * 1000) . ' گرم)</span>';
             } else {
-                $html .= "<span>" . $product?->name . " (" . $item['quantity'] . " کیلوگرم)</span>";
+                $html .= '<span>' . $product?->name . ' (' . $item['quantity'] . ' کیلوگرم)</span>';
             }
-            $html .= "<span>" . number_format($price) . "</span>";
-            $html .= "</div>";
+            $html .= '<span>' . number_format((int) $price) . '</span>';
+            $html .= '</div>';
         }
 
-        if (!$get('deliver_type')) {
+        if (! $get('deliver_type')) {
             $delivery = 70000;
             $total += $delivery;
             $html .= "<div class='flex justify-between items-center pt-1'>";
-            $html .= "<strong>حمل و نقل</strong>";
-            $html .= "<strong>" . number_format($delivery) . "</strong>";
-            $html .= "</div>";
+            $html .= '<strong>حمل و نقل</strong>';
+            $html .= '<strong>' . number_format($delivery) . '</strong>';
+            $html .= '</div>';
         }
 
         $html .= "<div class='flex justify-between items-center pt-2'>";
-        $html .= "<strong>جمع کل</strong>";
-        $html .= "<strong>" . number_format($total) . " تومان</strong>";
-        $html .= "</div>";
+        $html .= '<strong>جمع کل</strong>';
+        $html .= '<strong>' . number_format($total) . ' تومان</strong>';
+        $html .= '</div>';
 
         return [
             'total' => $total,
-            'html' => new HtmlString($html)
+            'html' => new HtmlString($html),
         ];
     }
 }

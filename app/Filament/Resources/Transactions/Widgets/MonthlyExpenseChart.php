@@ -5,7 +5,6 @@ namespace App\Filament\Resources\Transactions\Widgets;
 use App\Models\Transaction;
 use Exception;
 use Filament\Widgets\ChartWidget;
-use ToneGabes\Filament\Icons\Enums\Phosphor;
 use Illuminate\Support\Facades\Cache;
 
 class MonthlyExpenseChart extends ChartWidget
@@ -19,16 +18,15 @@ class MonthlyExpenseChart extends ChartWidget
      */
     public function boot(): void
     {
-        $this->total = Transaction::query()
-            ->where('type', false)
+        $this->total = (int) Transaction::query()
+            ->where('type', Transaction::TYPE_EXPENSE)
             ->where('created_at', '>=', verta()->startMonth()->toCarbon())
-            ->selectRaw('SUM(amount) as total')
-            ->pluck('total')->first();
+            ->sum('amount');
     }
 
     public function getDescription(): ?string
     {
-        return  'مجموع هزینه ناخالص ' .verta()->format('F'). ' ماه : '.number_format($this->total).' تومان';
+        return 'مجموع هزینه عملیاتی ' . verta()->format('F') . ' ماه : ' . number_format((int) $this->total) . ' تومان';
     }
 
     /**
@@ -38,7 +36,7 @@ class MonthlyExpenseChart extends ChartWidget
     {
         $data = Cache::remember('monthly-expense-chart-data', 60, function () {
             return Transaction::query()
-                ->where('type', false)
+                ->where('type', Transaction::TYPE_EXPENSE)
                 ->where('created_at', '>=', verta()->startMonth()->toCarbon())
                 ->selectRaw('DATE(created_at) as day, SUM(amount) as total')
                 ->groupBy(['day'])
@@ -47,8 +45,8 @@ class MonthlyExpenseChart extends ChartWidget
                 ->toArray();
         });
 
-        $start = vertaToCarbon("subDays",30,ttl: (60 * 60 * 24));
-        $end = vertaToCarbon("now",ttl: (60 * 60));
+        $start = vertaToCarbon('subDays', 30, ttl: 60 * 60 * 24);
+        $end = vertaToCarbon('now', ttl: 60 * 60);
 
         $days = [];
         for ($date = $start->copy(); $date <= $end; $date->addDay()) {
@@ -58,15 +56,14 @@ class MonthlyExpenseChart extends ChartWidget
         foreach ($data as $day => $total) {
             $days[$day] = $total;
         }
-        $labels = array_map(function ($item) {
-            return verta($item)->format('d F');
-        }, array_keys($days));
+
+        $labels = array_map(fn ($item) => verta($item)->format('d F'), array_keys($days));
 
         return [
             'labels' => $labels,
             'datasets' => [
                 [
-                    'label' => 'هزینه',
+                    'label' => 'هزینه عملیاتی',
                     'data' => array_values($days),
                 ],
             ],

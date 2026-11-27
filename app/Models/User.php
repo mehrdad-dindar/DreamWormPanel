@@ -2,7 +2,6 @@
 
 namespace App\Models;
 
-// use Illuminate\Contracts\Auth\MustVerifyEmail;
 use Database\Factories\UserFactory;
 use Filament\Models\Contracts\HasAvatar;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
@@ -21,46 +20,40 @@ class User extends Authenticatable implements HasMedia, HasAvatar
     /** @use HasFactory<UserFactory> */
     use HasFactory, Notifiable, HasRoles, HasApiTokens, InteractsWithMedia;
 
-    /**
-     * The attributes that are mass assignable.
-     *
-     * @var list<string>
-     */
+    public const ROLE_SUPERVISOR = 'supervisor';
+    public const ROLE_SALES = 'sales';
+    public const ROLE_TEAM = 'team';
+    public const ROLE_PARTNER = 'partner';
+
     protected $fillable = [
         'name',
+        'persian_name',
         'id_name',
         'phone',
+        'woo_id',
+        'telegram_id',
+        'telegram_username',
         'email',
         'password',
         'avatar_url',
+        'custom_fields',
     ];
 
-    /**
-     * The attributes that should be hidden for serialization.
-     *
-     * @var list<string>
-     */
     protected $hidden = [
         'password',
         'remember_token',
     ];
 
-    /**
-     * Get the attributes that should be cast.
-     *
-     * @return array<string, string>
-     */
     protected function casts(): array
     {
         return [
             'email_verified_at' => 'datetime',
             'password' => 'hashed',
+            'telegram_id' => 'integer',
+            'custom_fields' => 'array',
         ];
     }
 
-    /**
-     * Get the user's initials
-     */
     public function initials(): string
     {
         return Str::of($this->name)
@@ -70,7 +63,7 @@ class User extends Authenticatable implements HasMedia, HasAvatar
             ->implode('');
     }
 
-    protected static function boot()
+    protected static function boot(): void
     {
         parent::boot();
 
@@ -84,15 +77,56 @@ class User extends Authenticatable implements HasMedia, HasAvatar
         return $this->getMedia('avatars')->first()?->getFullUrl();
     }
 
-
-    private function generateIdName($phone, $name)
+    private function generateIdName(?string $phone, ?string $name): string
     {
-        return trim($phone . ' ' . ($name ?? ''));
+        return trim(($phone ?? '') . ' ' . ($name ?? ''));
+    }
+
+    public function respectfulName(): string
+    {
+        return $this->persian_name ?: $this->name;
+    }
+
+    public function isFarmMember(): bool
+    {
+        return $this->hasAnyRole([
+            self::ROLE_SUPERVISOR,
+            self::ROLE_SALES,
+            self::ROLE_TEAM,
+            self::ROLE_PARTNER,
+            'super_admin',
+        ]);
+    }
+
+    public function canRecordFinance(): bool
+    {
+        return $this->hasAnyRole([
+            self::ROLE_SUPERVISOR,
+            self::ROLE_SALES,
+            'super_admin',
+        ]);
+    }
+
+    public function canAssignTasks(): bool
+    {
+        return $this->hasAnyRole([
+            self::ROLE_SUPERVISOR,
+            'super_admin',
+        ]);
+    }
+
+    public function canManageBatches(): bool
+    {
+        return $this->hasAnyRole([
+            self::ROLE_SUPERVISOR,
+            self::ROLE_TEAM,
+            'super_admin',
+        ]);
     }
 
     public function address(): HasOne
     {
-        return $this->HasOne(Address::class);
+        return $this->hasOne(Address::class);
     }
 
     public function transactions(): HasMany
@@ -103,5 +137,25 @@ class User extends Authenticatable implements HasMedia, HasAvatar
     public function workSession(): HasMany
     {
         return $this->hasMany(WorkSession::class);
+    }
+
+    public function dailyReports(): HasMany
+    {
+        return $this->hasMany(DailyReport::class);
+    }
+
+    public function assignedTasks(): HasMany
+    {
+        return $this->hasMany(Task::class, 'assignee_id');
+    }
+
+    public function createdTasks(): HasMany
+    {
+        return $this->hasMany(Task::class, 'assigned_by');
+    }
+
+    public function chatMemories(): HasMany
+    {
+        return $this->hasMany(ChatMemory::class);
     }
 }
