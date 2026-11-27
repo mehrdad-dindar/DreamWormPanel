@@ -4,25 +4,29 @@ namespace App\Http\Controllers;
 
 use App\Jobs\SendBugReportToGitHub;
 use App\Models\BugReport;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
 class BugReportController extends Controller
 {
-    public function store(Request $request)
+    public function store(Request $request): JsonResponse
     {
-        $bug = BugReport::create([
-            'user_id' => auth()?->id() || 1,
-            'title' => $request['data']['input_text'],
-            'description' => $request['data']['description'],
+        $validated = $request->validate([
+            'data.input_text' => ['required', 'string', 'max:255'],
+            'data.description' => ['required', 'string'],
         ]);
 
-        // Dispatch job for async handling
+        $bug = BugReport::create([
+            'user_id' => auth()->id() ?? 1,
+            'title' => $validated['data']['input_text'],
+            'description' => $validated['data']['description'],
+        ]);
+
         dispatch(new SendBugReportToGitHub($bug))->onQueue('github issue');
 
         return response()->json([
             'status' => 'success',
-            'message' => 'success', "گزارش شما با شناسه #{$bug->id} ثبت شد و بررسی خواهد شد 🙏"
+            'message' => "گزارش شما با شناسه #{$bug->id} ثبت شد و بررسی خواهد شد 🙏",
         ]);
     }
-
 }
