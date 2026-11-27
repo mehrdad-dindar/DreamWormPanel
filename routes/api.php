@@ -1,12 +1,24 @@
 <?php
 
+use App\Http\Controllers\BaleWebhookController;
 use App\Http\Controllers\BugReportController;
 use App\Http\Controllers\OrderController;
 use App\Http\Controllers\ProductController;
+use App\Http\Controllers\TelegramWebhookController;
 use App\Http\Controllers\UserController;
+use App\Http\Middleware\VerifyBaleWebhookSecret;
+use App\Http\Middleware\VerifyTelegramWebhookSecret;
 use Illuminate\Support\Facades\Route;
 
 Route::prefix('v1')->group(function () {
+    Route::post('telegram/webhook', TelegramWebhookController::class)
+        ->middleware(VerifyTelegramWebhookSecret::class)
+        ->name('telegram.webhook');
+
+    Route::post('bale/webhook/{secret}', BaleWebhookController::class)
+        ->middleware(VerifyBaleWebhookSecret::class)
+        ->name('bale.webhook');
+
     Route::prefix('users')->group(function () {
         Route::resource('users', UserController::class);
         Route::prefix('webhooks')->group(function () {

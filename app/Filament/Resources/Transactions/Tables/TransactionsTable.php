@@ -3,7 +3,6 @@
 namespace App\Filament\Resources\Transactions\Tables;
 
 use App\Models\Transaction;
-use App\Models\User;
 use Filament\Actions\BulkActionGroup;
 use Filament\Actions\DeleteBulkAction;
 use Filament\Actions\EditAction;
@@ -32,19 +31,20 @@ class TransactionsTable
                     ->width(40)
                     ->circular()
                     ->collection('avatars')
-                    ->defaultImageUrl(fn($record): string => 'https://ui-avatars.com/api/?name=' . $record->user->name . '&color=FFFFFF&background=09090b')
+                    ->defaultImageUrl(fn ($record): string => 'https://ui-avatars.com/api/?name=' . urlencode($record->user->name) . '&color=FFFFFF&background=09090b')
                     ->disk('avatar'),
                 TextColumn::make('user.name')
                     ->translateLabel()
-                    ->numeric()
+                    ->formatStateUsing(fn ($state, $record) => $record->user?->respectfulName() ?? $state)
                     ->sortable(),
                 TextColumn::make('type')
                     ->translateLabel()
-                    ->formatStateUsing(fn($state) => match ((int)$state) {
-                        0 => __('expense'),
-                        1 => __('income')
+                    ->formatStateUsing(fn ($state) => Transaction::typeLabel($state))
+                    ->color(fn ($record) => match ($record->type) {
+                        Transaction::TYPE_INCOME => 'success',
+                        Transaction::TYPE_CAPITAL_INJECTION => 'info',
+                        default => 'danger',
                     })
-                    ->color(fn($record) => $record->type ? 'success' : 'danger')
                     ->badge(),
                 TextColumn::make('amount')
                     ->translateLabel()
@@ -55,6 +55,10 @@ class TransactionsTable
                     ->translateLabel()
                     ->badge()
                     ->searchable(),
+                TextColumn::make('transaction_date')
+                    ->label('تاریخ تراکنش')
+                    ->jalaliDate('d F Y')
+                    ->sortable(),
                 TextColumn::make('created_at')
                     ->translateLabel()
                     ->jalaliDateTime('d F Y - H:i')
@@ -72,26 +76,23 @@ class TransactionsTable
                     ->relationship('user', 'name'),
                 SelectFilter::make('type')
                     ->translateLabel()
-                    ->options([
-                        0 => __("expense"),
-                        1 => __("income")
-                    ]),
+                    ->options(Transaction::typeLabels()),
                 SelectFilter::make('category')
-                        ->multiple()
-                        ->preload()
-                        ->options(function () {
-                            return array_filter(Transaction::distinct()
-                                ->orderBy('category')
-                                ->pluck('category', 'category')
-                                ->toArray());
-                        })
-                        ->query(function ($query, $state) {
-                            if (! $state['values']) {
-                                return $query;
-                            }
+                    ->multiple()
+                    ->preload()
+                    ->options(function () {
+                        return array_filter(Transaction::distinct()
+                            ->orderBy('category')
+                            ->pluck('category', 'category')
+                            ->toArray());
+                    })
+                    ->query(function ($query, $state) {
+                        if (! $state['values']) {
+                            return $query;
+                        }
 
-                            return $query->whereIn('category', $state['values']);
-                        })
+                        return $query->whereIn('category', $state['values']);
+                    })
                     ->translateLabel(),
                 Filter::make('created_at')
                     ->schema([
@@ -110,11 +111,11 @@ class TransactionsTable
                         return $query
                             ->when(
                                 $data['created_from'],
-                                fn(Builder $query, $date): Builder => $query->whereDate('created_at', '>=', $date),
+                                fn (Builder $query, $date): Builder => $query->whereDate('created_at', '>=', $date),
                             )
                             ->when(
                                 $data['created_until'],
-                                fn(Builder $query, $date): Builder => $query->whereDate('created_at', '<=', $date),
+                                fn (Builder $query, $date): Builder => $query->whereDate('created_at', '<=', $date),
                             );
                     }),
             ])
@@ -125,28 +126,25 @@ class TransactionsTable
                 BulkActionGroup::make([
                     DeleteBulkAction::make(),
                     ExportBulkAction::make()
-                        ->label(__("Export Report"))
+                        ->label(__('Export Report'))
                         ->exports([
-                            ExcelExport::make("table")->withFilename(fn($resource) => verta()->format("Y_m_d_H_i_s_") . "transactions")
+                            ExcelExport::make('table')->withFilename(fn ($resource) => verta()->format('Y_m_d_H_i_s_') . 'transactions')
                                 ->withColumns([
-                                    Column::make("user.name")
-                                        ->heading(__("User")),
-                                    Column::make("type")
-                                        ->heading(__("Type"))
-                                        ->formatStateUsing(fn($state) => match ($state) {
-                                            0 => __('expense'),
-                                            1 => __('income')
-                                        }),
-                                    Column::make("amount")
-                                        ->heading(__("Amount"))
-                                        ->formatStateUsing(fn($state) => number_format($state) . " تومان"),
-                                    Column::make("category")
-                                        ->heading(__("Category")),
-                                    Column::make("created_at")
-                                        ->heading(__("Date"))
-                                        ->formatStateUsing(fn($state) => verta($state)->format("Y/m/d - H:i")),
-                                    Column::make("description")
-                                        ->heading(__("Description"))
+                                    Column::make('user.name')
+                                        ->heading(__('User')),
+                                    Column::make('type')
+                                        ->heading(__('Type'))
+                                        ->formatStateUsing(fn ($state) => Transaction::typeLabel($state)),
+                                    Column::make('amount')
+                                        ->heading(__('Amount'))
+                                        ->formatStateUsing(fn ($state) => number_format($state) . ' تومان'),
+                                    Column::make('category')
+                                        ->heading(__('Category')),
+                                    Column::make('created_at')
+                                        ->heading(__('Date'))
+                                        ->formatStateUsing(fn ($state) => verta($state)->format('Y/m/d - H:i')),
+                                    Column::make('description')
+                                        ->heading(__('Description')),
                                 ]),
                         ])
                         ->icon(Phosphor::ExportDuotone),

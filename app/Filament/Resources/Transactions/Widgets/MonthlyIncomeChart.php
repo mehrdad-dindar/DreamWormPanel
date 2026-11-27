@@ -9,24 +9,24 @@ use Illuminate\Support\Facades\Cache;
 
 class MonthlyIncomeChart extends ChartWidget
 {
-    protected ?string $heading = 'نمودار درآمد ماه جاری';
+    protected ?string $heading = 'نمودار درآمد عملیاتی ماه جاری';
     protected string $color = 'success';
     protected ?int $total = null;
+
     /**
      * @throws Exception
      */
     public function boot(): void
     {
-        $this->total = Transaction::query()
-            ->where('type', true)
+        $this->total = (int) Transaction::query()
+            ->where('type', Transaction::TYPE_INCOME)
             ->where('created_at', '>=', verta()->startMonth()->toCarbon())
-            ->selectRaw('SUM(amount) as total')
-            ->pluck('total')->first();
+            ->sum('amount');
     }
 
     public function getDescription(): ?string
     {
-        return  'مجموع درآمد ناخالص ' .verta()->format('F'). ' ماه : '.number_format($this->total).' تومان';
+        return 'مجموع درآمد عملیاتی ' . verta()->format('F') . ' ماه : ' . number_format((int) $this->total) . ' تومان';
     }
 
     /**
@@ -36,7 +36,7 @@ class MonthlyIncomeChart extends ChartWidget
     {
         $data = Cache::remember('monthly-income-chart-data', 60, function () {
             return Transaction::query()
-                ->where('type', true)
+                ->where('type', Transaction::TYPE_INCOME)
                 ->where('created_at', '>=', verta()->startMonth()->toCarbon())
                 ->selectRaw('DATE(created_at) as day, SUM(amount) as total')
                 ->groupBy(['day'])
@@ -45,8 +45,8 @@ class MonthlyIncomeChart extends ChartWidget
                 ->toArray();
         });
 
-        $start = vertaToCarbon("subDays",30,ttl: (60 * 60 * 24));
-        $end = vertaToCarbon("now",ttl: (60 * 60 * 24));
+        $start = vertaToCarbon('subDays', 30, ttl: 60 * 60 * 24);
+        $end = vertaToCarbon('now', ttl: 60 * 60 * 24);
 
         $days = [];
         for ($date = $start->copy(); $date <= $end; $date->addDay()) {
@@ -56,15 +56,14 @@ class MonthlyIncomeChart extends ChartWidget
         foreach ($data as $day => $total) {
             $days[$day] = $total;
         }
-        $labels = array_map(function ($item) {
-            return verta($item)->format('d F');
-        }, array_keys($days));
+
+        $labels = array_map(fn ($item) => verta($item)->format('d F'), array_keys($days));
 
         return [
             'labels' => $labels,
             'datasets' => [
                 [
-                    'label' => 'دریافتی',
+                    'label' => 'دریافتی عملیاتی',
                     'data' => array_values($days),
                 ],
             ],

@@ -7,30 +7,37 @@ use Illuminate\Support\Facades\Http;
 
 class N8nTelegram
 {
-    protected $username;
-    protected $password;
-    /**
-     * Create a new class instance.
-     */
+    protected ?string $webhookUrl;
+    protected ?string $username;
+    protected ?string $password;
+
     public function __construct()
     {
-        $this->username = 'mehrdad';
-        $this->password = 'MehrDad!133665';
+        $this->webhookUrl = config('services.n8n.telegram_webhook_url');
+        $this->username = config('services.n8n.username');
+        $this->password = config('services.n8n.password');
     }
 
     /**
-     * Send a POST request to the Telegram webhook with Basic Authentication.
-     *
-     * @param array $data The data to be sent in the request body
-     * @param string $username Basic Auth username
-     * @param string $password Basic Auth password
-     * @return array
      * @throws ConnectionException
      */
     public function sendToN8nWebhook(array $data): array
     {
-        $response = Http::withBasicAuth($this->username, $this->password)
-            ->post('https://dreamworm.app.n8n.cloud/webhook/to-telegram', $data);
+        if (blank($this->webhookUrl)) {
+            return [
+                'status' => 'error',
+                'message' => 'N8N webhook URL is not configured.',
+                'status_code' => 500,
+            ];
+        }
+
+        $client = Http::timeout(15);
+
+        if (filled($this->username) && filled($this->password)) {
+            $client = $client->withBasicAuth($this->username, $this->password);
+        }
+
+        $response = $client->post($this->webhookUrl, $data);
 
         if ($response->successful()) {
             return [

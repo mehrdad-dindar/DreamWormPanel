@@ -2,8 +2,8 @@
 
 namespace App\Traits;
 
-use Exception;
 use App\Models\Product;
+use Exception;
 use Filament\Notifications\Notification;
 use Illuminate\Support\Facades\Http;
 
@@ -12,11 +12,15 @@ trait Woo
     public function getProducts(): array
     {
         try {
-            $response = Http::withBasicAuth(
-                'ck_3f4e0cef01357e7d9aab1fbad3171de236c8cb63',
-                'cs_4764b357bf3b494e4912111343baafe24283fa75'
-            )->get('https://dreamworm.ir/wp-json/wc/v3/products');
-            if ($response->successful()){
+            $baseUrl = rtrim((string) config('services.woocommerce.base_url'), '/');
+            $consumerKey = (string) config('services.woocommerce.consumer_key');
+            $consumerSecret = (string) config('services.woocommerce.consumer_secret');
+
+            $response = Http::withBasicAuth($consumerKey, $consumerSecret)
+                ->timeout(15)
+                ->get("{$baseUrl}/products");
+
+            if ($response->successful()) {
                 $data = $response->json();
 
                 Notification::make()
@@ -26,47 +30,50 @@ trait Woo
                     ->send();
 
                 return array_map(function ($item) {
-                     return [
+                    return [
                         'id' => $item['id'],
                         'name' => $item['name'],
                         'price' => $item['sale_price'],
                     ];
                 }, $data);
-            }else{
-                Notification::make()
-                    ->danger()
-                    ->title('خطا در پردازش API')
-                    ->body($response->json('message'))
-                    ->send();
-
-                return [
-                    'error' => 'خطا در پردازش API',
-                    'message' => $response->json('message')
-                ];
             }
-        }catch (Exception $e){
+
             Notification::make()
                 ->danger()
-                ->title($e->getCode())
+                ->title('خطا در پردازش API')
+                ->body($response->json('message'))
+                ->send();
+
+            return [
+                'error' => 'خطا در پردازش API',
+                'message' => $response->json('message'),
+            ];
+        } catch (Exception $e) {
+            Notification::make()
+                ->danger()
+                ->title((string) $e->getCode())
                 ->body($e->getMessage())
                 ->send();
 
             return [
                 'error' => $e->getCode(),
-                'message' => $e->getMessage()
+                'message' => $e->getMessage(),
             ];
         }
     }
 
     public function updateProducts(): void
     {
-        if (!key_exists('error', $this->getProducts())) {
-            foreach ($this->getProducts() as $product) {
-                Product::updateOrCreate(['id'=>$product['id']],[
+        $products = $this->getProducts();
+
+        if (! array_key_exists('error', $products)) {
+            foreach ($products as $product) {
+                Product::updateOrCreate(['id' => $product['id']], [
                     'name' => $product['name'],
                     'price' => $product['price'],
-                    ]);
+                ]);
             }
+
             Notification::make()
                 ->success()
                 ->title('بروزرسانی کامل شد')
