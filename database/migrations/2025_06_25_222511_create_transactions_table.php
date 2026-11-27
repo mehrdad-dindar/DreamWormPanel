@@ -18,6 +18,7 @@ return new class extends Migration
             $table->integer('amount');
             $table->string('category')->nullable();
             $table->text('description')->nullable();
+            $table->string("attachment")->nullable();
             $table->timestamps();
         });
     }
