@@ -2,18 +2,6 @@
 
 return [
 
-    /*
-    |--------------------------------------------------------------------------
-    | Third Party Services
-    |--------------------------------------------------------------------------
-    |
-    | This file is for storing the credentials for third party services such
-    | as Mailgun, Postmark, AWS and more. This file provides the de facto
-    | location for this type of information, allowing packages to have
-    | a conventional file to locate the various service credentials.
-    |
-    */
-
     'postmark' => [
         'token' => env('POSTMARK_TOKEN'),
     ],
@@ -42,6 +30,16 @@ return [
         'chat_id' => env('TELEGRAM_CHAT_ID'),
         'team_chat_id' => env('TELEGRAM_CHAT_ID'),
         'partners_chat_id' => env('TELEGRAM_PARTNERS_CHAT_ID'),
+    ],
+
+    'bale' => [
+        'enabled' => (bool) env('BALE_ENABLED', false),
+        'token' => env('BALE_BOT_TOKEN'),
+        'username' => env('BALE_BOT_USERNAME'),
+        'webhook_secret' => env('BALE_WEBHOOK_SECRET'),
+        'team_chat_id' => env('BALE_TEAM_CHAT_ID'),
+        'partners_chat_id' => env('BALE_PARTNERS_CHAT_ID'),
+        'mirror_cross_platform' => (bool) env('MESSENGER_MIRROR_CROSS_PLATFORM', true),
     ],
 
     'openrouter' => [

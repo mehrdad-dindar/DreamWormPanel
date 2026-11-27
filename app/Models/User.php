@@ -33,6 +33,8 @@ class User extends Authenticatable implements HasMedia, HasAvatar
         'woo_id',
         'telegram_id',
         'telegram_username',
+        'bale_id',
+        'bale_username',
         'email',
         'password',
         'avatar_url',
@@ -50,6 +52,7 @@ class User extends Authenticatable implements HasMedia, HasAvatar
             'email_verified_at' => 'datetime',
             'password' => 'hashed',
             'telegram_id' => 'integer',
+            'bale_id' => 'integer',
             'custom_fields' => 'array',
         ];
     }
@@ -80,6 +83,13 @@ class User extends Authenticatable implements HasMedia, HasAvatar
     private function generateIdName(?string $phone, ?string $name): string
     {
         return trim(($phone ?? '') . ' ' . ($name ?? ''));
+    }
+
+    public static function findByMessengerId(string $platform, int $externalId): ?self
+    {
+        $column = $platform === 'bale' ? 'bale_id' : 'telegram_id';
+
+        return static::where($column, $externalId)->first();
     }
 
     public function respectfulName(): string

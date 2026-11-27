@@ -39,6 +39,7 @@ class UserSeeder extends Seeder
                     'email' => env('TEAM_MEHRDAD_EMAIL', 'mehrdad.dindar@live.com'),
                     'telegram_id' => $this->nullableInt(env('TEAM_MEHRDAD_TELEGRAM_ID')),
                     'telegram_username' => $this->nullableString(env('TEAM_MEHRDAD_TELEGRAM_USERNAME')),
+                    'bale_id' => $this->nullableInt(env('TEAM_MEHRDAD_BALE_ID')),
                 ],
                 'roles' => [
                     'super_admin',
@@ -56,6 +57,7 @@ class UserSeeder extends Seeder
                     'email' => $this->nullableString(env('TEAM_KASRA_EMAIL')),
                     'telegram_id' => $this->nullableInt(env('TEAM_KASRA_TELEGRAM_ID')),
                     'telegram_username' => $this->nullableString(env('TEAM_KASRA_TELEGRAM_USERNAME')),
+                    'bale_id' => $this->nullableInt(env('TEAM_KASRA_BALE_ID')),
                 ],
                 'roles' => [
                     User::ROLE_TEAM,
@@ -72,6 +74,7 @@ class UserSeeder extends Seeder
                     'email' => $this->nullableString(env('TEAM_YOUSEF_EMAIL')),
                     'telegram_id' => $this->nullableInt(env('TEAM_YOUSEF_TELEGRAM_ID')),
                     'telegram_username' => $this->nullableString(env('TEAM_YOUSEF_TELEGRAM_USERNAME')),
+                    'bale_id' => $this->nullableInt(env('TEAM_YOUSEF_BALE_ID')),
                 ],
                 'roles' => [
                     User::ROLE_SALES,
