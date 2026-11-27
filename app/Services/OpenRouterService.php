@@ -52,6 +52,7 @@ class OpenRouterService
                 ['role' => 'user', 'content' => $userMessage],
             ],
         ];
+        Log::info('OpenRouter payload: ' . json_encode($payload));
 
         if ($jsonMode) {
             $payload['response_format'] = ['type' => 'json_object'];
