@@ -149,6 +149,11 @@ class User extends Authenticatable implements HasMedia, HasAvatar
         return $this->hasMany(WorkSession::class);
     }
 
+    public function workShifts(): HasMany
+    {
+        return $this->hasMany(WorkShift::class);
+    }
+
     public function dailyReports(): HasMany
     {
         return $this->hasMany(DailyReport::class);
