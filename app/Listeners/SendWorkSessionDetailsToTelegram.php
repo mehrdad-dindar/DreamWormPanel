@@ -4,72 +4,50 @@ namespace App\Listeners;
 
 use App\Events\WorkSessionCreated;
 use App\Models\User;
+use App\Services\MessengerService;
+use App\Services\TelegramBotService;
+use App\Support\JalaliHelper;
 use Exception;
-use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Queue\InteractsWithQueue;
-use Illuminate\Support\Facades\Notification;
-use NotificationChannels\Telegram\TelegramMessage;
+use Illuminate\Support\Facades\Log;
 
 class SendWorkSessionDetailsToTelegram
 {
     use InteractsWithQueue;
-    /**
-     * Create the event listener.
-     */
-    public function __construct()
-    {
-        //
-    }
 
-    /**
-     * Handle the event.
-     */
+    public function __construct(
+        private readonly MessengerService $messenger,
+    ) {}
+
     public function handle(WorkSessionCreated $event): void
     {
-        $message = "🦺 گزارش‌کار جدید ثبت شد!\n\n";
-        $message .= ".:: توضیحات ::.\n";
-        $message .= $event->workSession->description. "\n\n";
-        $message .= ".:: ثبت کننده ::.\n";
-        $message .= $event->user->name . "\n\n";
-        $message .= ".:: تاریخ و زمان ::.\n";
-        $message .= verta($event->workSession->start_time)->format("d F") . " - " . verta($event->workSession->start_time)->format("H:i") . " الی " . verta($event->workSession->end_time)->format("H:i") . "\n";
-        $message .= "(".diffHours($event->workSession) . ")\n";
+        $startJalali = JalaliHelper::toJalaliDate($event->workSession->start_time, '%d %B');
+        $startTime = JalaliHelper::toJalaliDateTime($event->workSession->start_time, 'H:i');
+        $endTime = $event->workSession->end_time
+            ? JalaliHelper::toJalaliDateTime($event->workSession->end_time, 'H:i')
+            : 'نامشخص';
+
+        $message = implode("\n", [
+            '🦺 <b>گزارش‌کار جدید ثبت شد!</b>',
+            '',
+            '📝 <b>توضیحات:</b>',
+            TelegramBotService::escape((string) $event->workSession->description),
+            '',
+            '👤 <b>ثبت‌کننده:</b> ' . TelegramBotService::escape($event->user->respectfulName()),
+            "📅 <b>تاریخ و زمان:</b> {$startJalali} - {$startTime} الی {$endTime} (" . diffHours($event->workSession) . ')',
+        ]);
 
         try {
-            Notification::route('telegram', config('services.telegram-bot-api.chat_id'))
-                ->notifyNow(new class($message) extends \Illuminate\Notifications\Notification {
-                    protected $message;
+            $this->messenger->broadcastToTeam($message);
 
-                    public function __construct($message)
-                    {
-                        $this->message = $message;
-                    }
-
-                    public function via($notifiable)
-                    {
-                        return ['telegram'];
-                    }
-
-                    public function toTelegram($notifiable)
-                    {
-                        return TelegramMessage::create()
-                            ->button('ثبت گزارش', route('filament.admin.resources.work-sessions.create'))
-                            ->button('ثبت دسته', route('filament.admin.resources.batches.create'))
-                            ->button('ثبت تراکنش', route('filament.admin.resources.transactions.create'))
-                            ->content($this->message);
-                    }
-                });
             \Filament\Notifications\Notification::make()
                 ->title('اطلاع رسانی گزارش‌کار')
-                ->body("گزارش‌کار ثبت شده توسط ".$event->user->name." به ربات تلگرام ارسال شد!")
+                ->body('گزارش‌کار ثبت شده توسط ' . $event->user->respectfulName() . ' به تلگرام و بله ارسال شد!')
                 ->success()
-                ->sendToDatabase(
-                    User::all(),
-                    true
-                )
+                ->sendToDatabase(User::all(), true)
                 ->send();
         } catch (Exception $e) {
-            \Log::error('Failed to send workSession to Telegram message: ' . $e->getMessage());
+            Log::error('Failed to send workSession to messengers: ' . $e->getMessage());
         }
     }
 }

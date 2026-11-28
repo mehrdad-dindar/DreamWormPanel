@@ -23,7 +23,13 @@ return [
         ],
     ],
 
+    'messenger' => [
+        'dispatch_mode' => env('MESSENGER_DISPATCH_MODE', 'queue'), // queue | after_response | sync
+    ],
+
     'telegram-bot-api' => [
+        'base_url' => env('TELEGRAM_API_BASE_URL', 'https://api.telegram.org'),
+        'proxy_secret' => env('TELEGRAM_PROXY_SECRET'),
         'token' => env('TELEGRAM_BOT_TOKEN'),
         'username' => env('TELEGRAM_BOT_USERNAME'),
         'secret_token' => env('TELEGRAM_WEBHOOK_SECRET'),

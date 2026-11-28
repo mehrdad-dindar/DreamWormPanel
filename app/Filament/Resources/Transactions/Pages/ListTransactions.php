@@ -5,35 +5,25 @@ namespace App\Filament\Resources\Transactions\Pages;
 use App\Filament\Resources\Transactions\TransactionResource;
 use App\Filament\Resources\Transactions\Widgets\MonthlyExpenseChart;
 use App\Filament\Resources\Transactions\Widgets\MonthlyIncomeChart;
+use App\Models\Transaction;
 use Filament\Actions\CreateAction;
 use Filament\Resources\Pages\ListRecords;
-use Filament\Schemas\Schema;
+use Filament\Schemas\Components\Tabs\Tab;
 
 class ListTransactions extends ListRecords
 {
     protected static string $resource = TransactionResource::class;
 
-    /*protected function getHeaderWidgets(): array
-    {
-        return [
-            MonthlyExpenseChart::class,
-            MonthlyIncomeChart::class,
-        ];
-    }
-
     public function getTabs(): array
     {
         return [
-            null => Tab::make(__('All')),
-            1 => Tab::make()
-                ->label(__('income'))
-                ->query(fn ($query) => $query->whereType(true)),
-            0 => Tab::make()
-                ->label(__('expense'))
-                ->query(fn ($query) => $query->whereType(false)),
+            'all' => Tab::make('همه تراکنش‌ها'),
+            'operational' => Tab::make('عملیاتی (سود و زیان)')
+                ->modifyQueryUsing(fn ($query) => $query->whereIn('type', [Transaction::TYPE_INCOME, Transaction::TYPE_EXPENSE])),
+            'capital' => Tab::make('آورده و برداشت شرکا')
+                ->modifyQueryUsing(fn ($query) => $query->whereIn('type', [Transaction::TYPE_CAPITAL_INJECTION, Transaction::TYPE_PARTNER_WITHDRAWAL])),
         ];
-    }*/
-
+    }
 
     protected function getHeaderActions(): array
     {
@@ -46,7 +36,7 @@ class ListTransactions extends ListRecords
     {
         return [
             MonthlyIncomeChart::class,
-            MonthlyExpenseChart::class
+            MonthlyExpenseChart::class,
         ];
     }
 }

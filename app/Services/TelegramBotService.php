@@ -16,6 +16,8 @@ class TelegramBotService
         ?array $replyMarkup = null
     ): array {
         $token = (string) config('services.telegram-bot-api.token');
+        $baseUrl = rtrim((string) config('services.telegram-bot-api.base_url', 'https://api.telegram.org'), '/');
+        $proxySecret = (string) config('services.telegram-bot-api.proxy_secret', '');
 
         if ($token === '' || empty($chatId)) {
             Log::warning('TelegramBotService: missing bot token or chat_id.');
@@ -42,9 +44,13 @@ class TelegramBotService
         }
 
         try {
-            $response = Http::timeout(15)
-                ->retry(2, 500)
-                ->post("https://api.telegram.org/bot{$token}/sendMessage", $payload);
+            $client = Http::timeout(15)->retry(2, 500);
+
+            if ($proxySecret !== '') {
+                $client = $client->withHeaders(['X-Proxy-Secret' => $proxySecret]);
+            }
+
+            $response = $client->post("{$baseUrl}/bot{$token}/sendMessage", $payload);
 
             if (! $response->successful()) {
                 Log::error('Telegram sendMessage failed', [
