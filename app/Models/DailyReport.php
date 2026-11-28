@@ -15,6 +15,7 @@ class DailyReport extends Model
             'report_date' => 'date',
             'bran_kg' => 'decimal:2',
             'carrot_kg' => 'decimal:2',
+            'carrot_pulp_kg' => 'decimal:2',
             'larvae_harvested_kg' => 'decimal:2',
             'frass_kg' => 'decimal:2',
             'temperature' => 'decimal:1',

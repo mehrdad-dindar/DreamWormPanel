@@ -11,7 +11,7 @@ use Illuminate\Auth\Access\HandlesAuthorization;
 class WorkSessionPolicy
 {
     use HandlesAuthorization;
-
+    
     public function viewAny(AuthUser $authUser): bool
     {
         return $authUser->can('ViewAny:WorkSession');
@@ -29,18 +29,12 @@ class WorkSessionPolicy
 
     public function update(AuthUser $authUser, WorkSession $workSession): bool
     {
-        if ($authUser->hasRole('super_admin')) {
-            return true;
-        }
-        return $authUser->can('Update:WorkSession') && $authUser->id === $workSession->user_id;
+        return $authUser->can('Update:WorkSession');
     }
 
     public function delete(AuthUser $authUser, WorkSession $workSession): bool
     {
-        if ($authUser->hasRole('super_admin')) {
-            return true;
-        }
-        return $authUser->can('Delete:WorkSession') && $authUser->id === $workSession->user_id;
+        return $authUser->can('Delete:WorkSession');
     }
 
     public function restore(AuthUser $authUser, WorkSession $workSession): bool

@@ -25,54 +25,50 @@ class UsersTable
                     ->width(40)
                     ->circular()
                     ->collection('avatars')
-                    ->defaultImageUrl(fn ($record): string => 'https://ui-avatars.com/api/?name=' . $record->name . '&color=FFFFFF&background=09090b')
+                    ->defaultImageUrl(fn ($record): string => 'https://ui-avatars.com/api/?name=' . urlencode($record->name) . '&color=FFFFFF&background=09090b')
                     ->disk('avatar'),
                 TextColumn::make('name')
                     ->translateLabel()
+                    ->description(fn ($record) => $record->persian_name)
                     ->searchable(),
                 TextColumn::make('phone')
                     ->translateLabel()
                     ->searchable(),
-                TextColumn::make('email')
-                    ->translateLabel()
-                    ->toggleable(isToggledHiddenByDefault: true)
-                    ->searchable(),
+                TextColumn::make('telegram_id')
+                    ->label('تلگرام')
+                    ->toggleable(),
+                TextColumn::make('bale_id')
+                    ->label('بله')
+                    ->toggleable(),
                 TextColumn::make('roles.name')
                     ->translateLabel()
-                    ->formatStateUsing(fn($state) => __('role.' . $state))
+                    ->formatStateUsing(fn ($state) => __('role.' . $state))
                     ->badge()
-                    ->color(fn($state) => match ($state) {
+                    ->color(fn ($state) => match ($state) {
                         'super_admin' => Color::Fuchsia,
+                        'supervisor' => Color::Rose,
+                        'sales' => Color::Emerald,
+                        'team' => Color::Sky,
+                        'partner' => Color::Purple,
                         'customer' => Color::Lime,
-                        default => Color::Amber
+                        default => Color::Amber,
                     })
                     ->searchable(),
-                TextColumn::make('email_verified_at')
-                    ->dateTime()
-                    ->sortable()
-                    ->toggleable(isToggledHiddenByDefault: true),
                 TextColumn::make('created_at')
                     ->translateLabel()
                     ->jalaliDateTime('d F Y - H:i')
                     ->sortable()
                     ->toggleable(isToggledHiddenByDefault: true),
-                TextColumn::make('updated_at')
-                    ->translateLabel()
-                    ->jalaliDateTime('d F Y - H:i')
-                    ->sortable()
-                    ->toggleable(isToggledHiddenByDefault: true),
             ])
-            ->filters([
-                //
-            ])
+            ->filters([])
             ->recordActions([
                 Action::make('Call')
-                    ->visible(fn() => UserPolicy::class)
+                    ->visible(fn ($record) => filled($record->phone) && UserPolicy::class)
                     ->authorize('call')
                     ->button()
                     ->color(Color::Fuchsia)
                     ->icon('heroicon-s-phone')
-                    ->url(fn($record) => 'tel:+98' . (int)$record->phone)
+                    ->url(fn ($record) => 'tel:+98' . (int) $record->phone)
                     ->translateLabel(),
                 ViewAction::make(),
                 EditAction::make(),

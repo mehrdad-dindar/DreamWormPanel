@@ -3,7 +3,9 @@
 namespace App\Models;
 
 use Database\Factories\UserFactory;
+use Filament\Models\Contracts\FilamentUser;
 use Filament\Models\Contracts\HasAvatar;
+use Filament\Panel;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
@@ -15,7 +17,7 @@ use Spatie\MediaLibrary\HasMedia;
 use Spatie\MediaLibrary\InteractsWithMedia;
 use Spatie\Permission\Traits\HasRoles;
 
-class User extends Authenticatable implements HasMedia, HasAvatar
+class User extends Authenticatable implements FilamentUser, HasMedia, HasAvatar
 {
     /** @use HasFactory<UserFactory> */
     use HasFactory, Notifiable, HasRoles, HasApiTokens, InteractsWithMedia;
@@ -55,6 +57,18 @@ class User extends Authenticatable implements HasMedia, HasAvatar
             'bale_id' => 'integer',
             'custom_fields' => 'array',
         ];
+    }
+
+    public function canAccessPanel(Panel $panel): bool
+    {
+        return $this->hasAnyRole([
+            'super_admin',
+            'panel_user',
+            self::ROLE_SUPERVISOR,
+            self::ROLE_SALES,
+            self::ROLE_TEAM,
+            self::ROLE_PARTNER,
+        ]);
     }
 
     public function initials(): string
@@ -147,6 +161,11 @@ class User extends Authenticatable implements HasMedia, HasAvatar
     public function workSession(): HasMany
     {
         return $this->hasMany(WorkSession::class);
+    }
+
+    public function workShifts(): HasMany
+    {
+        return $this->hasMany(WorkShift::class);
     }
 
     public function dailyReports(): HasMany

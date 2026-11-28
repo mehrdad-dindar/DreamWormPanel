@@ -36,11 +36,20 @@ class OpenRouterService
         $baseUrl = rtrim((string) config('services.openrouter.base_url'), '/');
         $model = (string) config('services.openrouter.model');
         $timeout = (int) config('services.openrouter.timeout', 25);
+        $proxySecret = (string) config('services.telegram-bot-api.proxy_secret', '');
 
         if ($apiKey === '') {
             Log::error('OpenRouter API key is not configured.');
 
             return null;
+        }
+
+        $headers = [
+            'HTTP-Referer' => (string) config('services.openrouter.site_url'),
+            'X-Title' => (string) config('services.openrouter.app_name'),
+        ];
+        if ($proxySecret !== '') {
+            $headers['X-Proxy-Secret'] = $proxySecret;
         }
 
         $payload = [
@@ -52,7 +61,6 @@ class OpenRouterService
                 ['role' => 'user', 'content' => $userMessage],
             ],
         ];
-        Log::info('OpenRouter payload: ' . json_encode($payload));
 
         if ($jsonMode) {
             $payload['response_format'] = ['type' => 'json_object'];
@@ -60,22 +68,15 @@ class OpenRouterService
 
         try {
             $response = Http::withToken($apiKey)
-                ->withHeaders([
-                    'HTTP-Referer' => (string) config('services.openrouter.site_url'),
-                    'X-Title' => (string) config('services.openrouter.app_name'),
-                ])
+                ->withHeaders($headers)
                 ->timeout($timeout)
                 ->retry(1, 500)
                 ->post("{$baseUrl}/chat/completions", $payload);
 
-            // Fallback if selected model rejects response_format=json_object
             if ($jsonMode && $response->status() === 400) {
                 unset($payload['response_format']);
                 $response = Http::withToken($apiKey)
-                    ->withHeaders([
-                        'HTTP-Referer' => (string) config('services.openrouter.site_url'),
-                        'X-Title' => (string) config('services.openrouter.app_name'),
-                    ])
+                    ->withHeaders($headers)
                     ->timeout($timeout)
                     ->post("{$baseUrl}/chat/completions", $payload);
             }

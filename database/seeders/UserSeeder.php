@@ -26,17 +26,17 @@ class UserSeeder extends Seeder
             ]);
         }
 
-        $defaultPassword = (string) env('TEAM_DEFAULT_PASSWORD', 'DreamWorm@1405');
+        $defaultPassword = $this->envOrDefault('TEAM_DEFAULT_PASSWORD', 'DreamWorm@1405');
 
         $members = [
             [
                 'match' => [
-                    'phone' => env('TEAM_MEHRDAD_PHONE', '09191903665'),
+                    'phone' => $this->envOrDefault('TEAM_MEHRDAD_PHONE', '09191903665'),
                 ],
                 'attributes' => [
                     'name' => 'Mehrdad',
                     'persian_name' => 'مهرداد',
-                    'email' => env('TEAM_MEHRDAD_EMAIL', 'mehrdad.dindar@live.com'),
+                    'email' => $this->envOrDefault('TEAM_MEHRDAD_EMAIL', 'mehrdad.dindar@live.com'),
                     'telegram_id' => $this->nullableInt(env('TEAM_MEHRDAD_TELEGRAM_ID')),
                     'telegram_username' => $this->nullableString(env('TEAM_MEHRDAD_TELEGRAM_USERNAME')),
                     'bale_id' => $this->nullableInt(env('TEAM_MEHRDAD_BALE_ID')),
@@ -105,6 +105,13 @@ class UserSeeder extends Seeder
 
             $user->syncRoles($member['roles']);
         }
+    }
+
+    private function envOrDefault(string $key, string $default): string
+    {
+        $value = env($key);
+
+        return (is_null($value) || trim((string) $value) === '') ? $default : trim((string) $value);
     }
 
     private function nullableInt(mixed $value): ?int

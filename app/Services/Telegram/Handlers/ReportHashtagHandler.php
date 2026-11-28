@@ -47,7 +47,8 @@ Rules:
 - bran_bags: number of bran bags (گونی سبوس) if mentioned in bags, else null
 - bran_kg: number of bran kg if mentioned explicitly in kg/کیلو, else null
 - carrot_barrels: number of carrot barrels (بشکه هویج) if mentioned in barrels, else null
-- carrot_kg: number of carrot kg if mentioned explicitly in kg/کیلو, else null
+- carrot_kg: number of fresh carrot kg if mentioned explicitly in kg/کیلو, else null
+- carrot_pulp_kg: number of carrot pulp/pomace kg (تفاله هویج) if mentioned, else 0 (note: 1 barrel = 40 kg if expressed in barrels of pulp)
 - larvae_harvested_kg: kg of harvested larvae (برداشت لارو), default 0
 - frass_kg: kg of harvested frass/manure (کود/فراس/الک), default 0
 - temperature: room temperature in Celsius (دما), else null
@@ -56,7 +57,7 @@ Rules:
 - notes: short clean Persian summary of observations/problems, else null
 
 Return exact JSON keys:
-{"bran_bags":null,"bran_kg":null,"carrot_barrels":null,"carrot_kg":null,"larvae_harvested_kg":0,"frass_kg":0,"temperature":null,"humidity":null,"mortality_status":"normal","notes":null}
+{"bran_bags":null,"bran_kg":null,"carrot_barrels":null,"carrot_kg":null,"carrot_pulp_kg":0,"larvae_harvested_kg":0,"frass_kg":0,"temperature":null,"humidity":null,"mortality_status":"normal","notes":null}
 PROMPT;
 
         $parsed = $this->ai->extractJson($systemPrompt, $text);
@@ -83,6 +84,7 @@ PROMPT;
             max(0, (float) ($parsed['carrot_kg'] ?? 0)) + (max(0, (float) ($parsed['carrot_barrels'] ?? 0)) * $carrotBarrelKg),
             2
         );
+        $carrotPulpKg = round(max(0, (float) ($parsed['carrot_pulp_kg'] ?? 0)), 2);
         $larvaeKg = round(max(0, (float) ($parsed['larvae_harvested_kg'] ?? 0)), 2);
         $frassKg = round(max(0, (float) ($parsed['frass_kg'] ?? 0)), 2);
 
@@ -106,6 +108,7 @@ PROMPT;
             'report_date' => $today,
             'bran_kg' => $branKg,
             'carrot_kg' => $carrotKg,
+            'carrot_pulp_kg' => $carrotPulpKg,
             'larvae_harvested_kg' => $larvaeKg,
             'frass_kg' => $frassKg,
             'temperature' => $temperature,
@@ -143,6 +146,9 @@ PROMPT;
         }
         if ($carrotKg > 0) {
             $lines[] = '🥕 <b>مصرف هویج:</b> ' . JalaliHelper::toPersianDigits($carrotKg) . ' کیلوگرم';
+        }
+        if ($carrotPulpKg > 0) {
+            $lines[] = '🥣 <b>مصرف تفاله هویج:</b> ' . JalaliHelper::toPersianDigits($carrotPulpKg) . ' کیلوگرم';
         }
         if ($larvaeKg > 0) {
             $lines[] = '🪱 <b>برداشت لارو:</b> ' . JalaliHelper::toPersianDigits($larvaeKg) . ' کیلوگرم';
