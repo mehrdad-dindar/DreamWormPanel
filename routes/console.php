@@ -2,14 +2,34 @@
 
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Schedule;
 
 Artisan::command('inspire', function () {
     $this->comment(Inspiring::quote());
 })->purpose('Display an inspiring quote');
 
-Schedule::command("dreamworm:send-follow-up-sms")->dailyAt("10:00");
+// Automated Mealworm Farm Schedulers (Asia/Tehran)
+Schedule::command('farm:morning-brief')
+    ->dailyAt('08:00')
+    ->timezone('Asia/Tehran')
+    ->withoutOverlapping();
 
-Schedule::command('reminder:send')->dailyAt('18:00');
+Schedule::command('farm:weekly-investor-report')
+    ->fridays()
+    ->at('20:00')
+    ->timezone('Asia/Tehran')
+    ->withoutOverlapping();
 
-Schedule::command('backup:clean')->dailyAt('1:00');
-Schedule::command('backup:run --only-db')->dailyAt('01:30');
+// Customer Follow-Up SMS
+Schedule::command('dreamworm:send-follow-up-sms')
+    ->dailyAt('10:00')
+    ->timezone('Asia/Tehran');
+
+// Daily Encrypted Database Backups
+Schedule::command('backup:clean')
+    ->dailyAt('01:00')
+    ->timezone('Asia/Tehran');
+
+Schedule::command('backup:run --only-db')
+    ->dailyAt('01:30')
+    ->timezone('Asia/Tehran');

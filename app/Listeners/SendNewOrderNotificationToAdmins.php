@@ -2,58 +2,52 @@
 
 namespace App\Listeners;
 
-use Exception;
-use Log;
 use App\Events\OrderCreated;
-use App\Services\N8nTelegram;
-use Illuminate\Contracts\Queue\ShouldQueue;
-use Illuminate\Http\Client\ConnectionException;
-use Illuminate\Queue\InteractsWithQueue;
-use function Laravel\Prompts\warning;
+use App\Services\MessengerService;
+use App\Services\TelegramBotService;
+use App\Support\JalaliHelper;
+use Exception;
+use Illuminate\Support\Facades\Log;
 
 class SendNewOrderNotificationToAdmins
 {
-    /**
-     * Create the event listener.
-     */
-    public function __construct()
-    {
-        //
-    }
+    public function __construct(
+        private readonly MessengerService $messenger,
+    ) {}
 
-    /**
-     * Handle the event.
-     * @throws ConnectionException
-     */
     public function handle(OrderCreated $event): void
     {
-        $message = "🛒 سفارش جدید\n\n";
-        $message .= "*مشتری:*\n";
-        $message .= $event->customer->name ."\n";
-        $message .= $event->customer->phone ."\n\n";
-        if (!empty($event->order->getOrderItems())) {
-            $message .= "*موارد سفارش:*\n";
+        $lines = [
+            '🛒 <b>سفارش جدید ثبت شد</b>',
+            '',
+            '👤 <b>مشتری:</b> ' . TelegramBotService::escape($event->customer->name),
+            '📞 <b>تلفن:</b> <code>' . TelegramBotService::escape((string) $event->customer->phone) . '</code>',
+        ];
+
+        if ($event->order->items->isNotEmpty()) {
+            $lines[] = '';
+            $lines[] = '📦 <b>موارد سفارش:</b>';
             foreach ($event->order->items as $item) {
-                $message .= $item->quantity . ' کیلو ' . $item->product->name . "\n";
-                $message .= number_format($item->price) . " تومان \n";
+                $productName = TelegramBotService::escape($item->product?->name ?? 'محصول');
+                $lines[] = '  • ' . JalaliHelper::toPersianDigits($item->quantity)
+                    . " کیلو {$productName} — " . JalaliHelper::formatToman((int) $item->price);
             }
         }
-        $status = __('status.' . $event->order->status);
-        $message .= "\nسفارش در وضعیت *". $status ."* قرار دارد.\n\n";
-        $message .= "*نوع تحویل: *" . ($event->order->deliver_type ? "تحوبل درب کارگاه" : $event->customer->address);
-        $message .= "\n\nمبلغ کل:";
-        $message .= "\n".number_format($event->order->price). " تومان";
+
+        $status = TelegramBotService::escape(__('status.' . $event->order->status));
+        $delivery = $event->order->deliver_type
+            ? 'تحویل درب کارگاه'
+            : TelegramBotService::escape($event->customer->address?->address ?? 'آدرس ثبت‌نشده');
+
+        $lines[] = '';
+        $lines[] = "📌 <b>وضعیت:</b> {$status}";
+        $lines[] = "🚚 <b>تحویل:</b> {$delivery}";
+        $lines[] = '💰 <b>مبلغ کل:</b> <b>' . JalaliHelper::formatToman((int) $event->order->price) . '</b>';
 
         try {
-            $n8n = new N8nTelegram();
-            $n8n->sendToN8nWebhook([
-                'chat_id' => config('services.telegram-bot-api.chat_id'),
-                'text' => $message
-            ]);
-            info('Reminder sent successfully!');
+            $this->messenger->broadcastToTeam(implode("\n", $lines));
         } catch (Exception $e) {
-            Log::error('Failed to send N8nTelegram message: ' . $e->getMessage());
-            warning('Failed to send N8nTelegram message: ' . $e->getMessage());
+            Log::error('Failed to broadcast new order notification: ' . $e->getMessage());
         }
     }
 }
