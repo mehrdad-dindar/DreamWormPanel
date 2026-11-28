@@ -13,17 +13,19 @@ use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
 use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Table;
+use UnitEnum;
 
 class BatchResource extends Resource
 {
     protected static ?string $model = Batch::class;
 
     protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedInboxStack;
-    protected static string | BackedEnum | null $activeNavigationIcon = Heroicon::InboxStack;
-    protected static ?string $navigationLabel = 'دسته‌های تولید';
+    protected static string|BackedEnum|null $activeNavigationIcon = Heroicon::InboxStack;
+    protected static string|UnitEnum|null $navigationGroup = 'مدیریت تولید و گله';
+    protected static ?int $navigationSort = 2;
+    protected static ?string $navigationLabel = 'دسته‌های تولید (بچ‌ها)';
     protected static ?string $breadcrumb = 'دسته‌های تولید';
-    protected static ?string $pluralModelLabel = 'دسته‌ها';
-
+    protected static ?string $pluralModelLabel = 'دسته‌های تولید';
     protected static ?string $modelLabel = 'دسته';
     protected static ?string $recordTitleAttribute = 'batch_number';
 
@@ -39,9 +41,7 @@ class BatchResource extends Resource
 
     public static function getRelations(): array
     {
-        return [
-            //
-        ];
+        return [];
     }
 
     public static function getPages(): array

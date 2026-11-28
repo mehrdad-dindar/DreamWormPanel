@@ -59,7 +59,11 @@ class BaleWebhookController extends Controller
             return response()->json(['ok' => true, 'duplicate' => true]);
         }
 
-        ProcessTelegramUpdateJob::dispatch($updateRecord->id, $payload);
+        match (config('services.messenger.dispatch_mode', 'queue')) {
+            'after_response' => ProcessTelegramUpdateJob::dispatchAfterResponse($updateRecord->id, $payload),
+            'sync' => ProcessTelegramUpdateJob::dispatchSync($updateRecord->id, $payload),
+            default => ProcessTelegramUpdateJob::dispatch($updateRecord->id, $payload),
+        };
 
         return response()->json(['ok' => true, 'queued' => true]);
     }

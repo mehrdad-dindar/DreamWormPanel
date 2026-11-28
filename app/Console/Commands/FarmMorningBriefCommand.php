@@ -89,7 +89,10 @@ class FarmMorningBriefCommand extends Command
         }
         if ($pp['net_deficit_trays'] > 0) {
             $candidateStr = ! empty($pp['candidate_larvae_batches'])
-                ? ' | بچ‌های آماده شفیره‌گیری: ' . implode('، ', array_map(fn ($c) => "#{$c['batch_number']} ({$c['days']}d)", $pp['candidate_larvae_batches']))
+                ? ' | بچ‌های آماده شفیره‌گیری: ' . implode('، ', array_map(
+                    fn (array $c) => "#{$c['batch_number']} (" . JalaliHelper::toPersianDigits($c['age_days']) . ' روز)',
+                    $pp['candidate_larvae_batches']
+                ))
                 : '';
             $lines[] = '  🦋 <b>نیاز شفیره‌گیری (افق ۲۱ روزه):</b> '
                 . JalaliHelper::toPersianDigits($pp['needed_pupa_kg']) . ' کیلوگرم شفیره باکیفیت (جبران '
@@ -194,7 +197,7 @@ PROMPT;
         $context = "مسئول شیفت امروز: {$shiftNames}\n"
             . "توری‌های نیازمند تخم‌گیری: {$data['breeder_fleet']['due_harvest_count']}\n"
             . "توری‌های نیازمند زنده‌مرده‌گیری سیکل ۸: {$data['breeder_fleet']['needs_sorting_count']}\n"
-            . "وضعیت اقلیم: " . (implode(' | ', $data['climate']['alerts']) ?: 'پایدار و مطلوب') . "\n"
+            . 'وضعیت اقلیم: ' . (implode(' | ', $data['climate']['alerts']) ?: 'پایدار و مطلوب') . "\n"
             . "وضعیت سبوس: {$data['feed_and_inventory']['bran_alert']}\n"
             . "وظایف باز: {$data['tasks']['open_count']}";
 

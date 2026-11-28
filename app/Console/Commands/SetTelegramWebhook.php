@@ -8,16 +8,18 @@ use Illuminate\Support\Facades\Http;
 class SetTelegramWebhook extends Command
 {
     protected $signature = 'telegram:set-webhook
-                            {--url= : Override full webhook URL (defaults to APP_URL/api/v1/telegram/webhook)}
+                            {--url= : Override full webhook URL (defaults to Worker /webhook if proxy configured, else APP_URL/api/v1/telegram/webhook)}
                             {--drop-pending : Drop all pending updates}
                             {--info : Show current Telegram webhook info without changing it}';
 
-    protected $description = 'Register or inspect the Telegram bot webhook with secret token verification';
+    protected $description = 'Register or inspect the Telegram bot webhook (supports Cloudflare Worker proxy)';
 
     public function handle(): int
     {
         $token = (string) config('services.telegram-bot-api.token');
         $secret = (string) config('services.telegram-bot-api.secret_token');
+        $baseUrl = rtrim((string) config('services.telegram-bot-api.base_url', 'https://api.telegram.org'), '/');
+        $proxySecret = (string) config('services.telegram-bot-api.proxy_secret', '');
 
         if ($token === '') {
             $this->error('TELEGRAM_BOT_TOKEN is not set in .env.');
@@ -25,8 +27,13 @@ class SetTelegramWebhook extends Command
             return self::FAILURE;
         }
 
+        $client = Http::timeout(15);
+        if ($proxySecret !== '') {
+            $client = $client->withHeaders(['X-Proxy-Secret' => $proxySecret]);
+        }
+
         if ($this->option('info')) {
-            $info = Http::timeout(15)->get("https://api.telegram.org/bot{$token}/getWebhookInfo");
+            $info = $client->get("{$baseUrl}/bot{$token}/getWebhookInfo");
             $this->line(json_encode($info->json(), JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
 
             return $info->successful() ? self::SUCCESS : self::FAILURE;
@@ -38,10 +45,13 @@ class SetTelegramWebhook extends Command
             return self::FAILURE;
         }
 
-        $webhookUrl = $this->option('url')
-            ?: rtrim((string) config('app.url'), '/') . '/api/v1/telegram/webhook';
+        $defaultWebhook = $baseUrl !== 'https://api.telegram.org'
+            ? "{$baseUrl}/webhook"
+            : rtrim((string) config('app.url'), '/') . '/api/v1/telegram/webhook';
 
-        $response = Http::timeout(15)->post("https://api.telegram.org/bot{$token}/setWebhook", [
+        $webhookUrl = $this->option('url') ?: $defaultWebhook;
+
+        $response = $client->post("{$baseUrl}/bot{$token}/setWebhook", [
             'url' => $webhookUrl,
             'secret_token' => $secret,
             'allowed_updates' => ['message'],
