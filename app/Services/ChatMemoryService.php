@@ -7,7 +7,7 @@ use App\Models\User;
 
 class ChatMemoryService
 {
-    public const MAX_TURNS = 5;
+    public const MAX_TURNS = 10;
 
     public function rememberTurn(
         string $platform,
@@ -74,7 +74,7 @@ class ChatMemoryService
         }
 
         return $records->map(function (ChatMemory $memory) {
-            $speaker = $memory->role === 'user' ? 'پیام عضو تیم' : 'پاسخ دستیار';
+            $speaker = $memory->role === 'user' ? 'پیام عضو تیم' : 'پاسخ الکس';
             $tag = $memory->hashtag ? " ({$memory->hashtag})" : '';
 
             return "{$speaker}{$tag}: {$memory->content}";

@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\User;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Throwable;
@@ -53,7 +54,7 @@ class BaleBotService
                 ]);
             }
 
-            return $response->json() ?? ['ok' => false];
+            return $response->json() ?? ['ok' => false, 'error_code' => $response->status()];
         } catch (Throwable $e) {
             Log::error('Bale sendMessage exception', [
                 'chat_id' => $chatId,
@@ -81,6 +82,23 @@ class BaleBotService
 
     public static function htmlToBaleMarkdown(string $html): string
     {
+        if (str_contains($html, '<mention')) {
+            preg_match_all('/<mention\s+data-id="(\d+)">/u', $html, $matches);
+            $ids = array_unique(array_map('intval', $matches[1] ?? []));
+            $users = empty($ids) ? collect() : User::whereIn('id', $ids)->get()->keyBy('id');
+
+            $html = preg_replace_callback('/<mention\s+data-id="(\d+)">(.*?)<\/mention>/su', function ($m) use ($users) {
+                $user = $users->get((int) $m[1]);
+                $label = $m[2];
+
+                if ($user && filled($user->bale_username)) {
+                    return "*{$label}* (@" . ltrim($user->bale_username, '@') . ')';
+                }
+
+                return "*{$label}*";
+            }, $html) ?? $html;
+        }
+
         $converted = preg_replace('/<(?:b|strong)>(.*?)<\/(?:b|strong)>/su', '*$1*', $html) ?? $html;
         $converted = preg_replace('/<(?:i|em)>(.*?)<\/(?:i|em)>/su', '_$1_', $converted) ?? $converted;
         $converted = preg_replace('/<code>(.*?)<\/code>/su', '`$1`', $converted) ?? $converted;

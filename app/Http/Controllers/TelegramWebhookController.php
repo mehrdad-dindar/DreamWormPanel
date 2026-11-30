@@ -39,10 +39,10 @@ class TelegramWebhookController extends Controller
             return response()->json(['ok' => true, 'ignored' => 'empty_text']);
         }
 
-        $hashtag = $this->extractFirstSupportedHashtag($text);
+        $routeTag = $this->detectRouteTag($text, $message);
 
-        if ($hashtag === null) {
-            return response()->json(['ok' => true, 'ignored' => 'no_supported_hashtag']);
+        if ($routeTag === null) {
+            return response()->json(['ok' => true, 'ignored' => 'not_addressed_to_bot']);
         }
 
         try {
@@ -52,7 +52,7 @@ class TelegramWebhookController extends Controller
                 'message_id' => isset($message['message_id']) ? (int) $message['message_id'] : null,
                 'chat_id' => isset($message['chat']['id']) ? (int) $message['chat']['id'] : null,
                 'telegram_user_id' => isset($message['from']['id']) ? (int) $message['from']['id'] : null,
-                'hashtag' => $hashtag,
+                'hashtag' => $routeTag,
                 'status' => TelegramUpdate::STATUS_QUEUED,
             ]);
         } catch (QueryException) {
@@ -68,12 +68,30 @@ class TelegramWebhookController extends Controller
         return response()->json(['ok' => true, 'queued' => true]);
     }
 
-    private function extractFirstSupportedHashtag(string $text): ?string
+    private function detectRouteTag(string $text, array $message): ?string
     {
+        if (preg_match('/^\/start(?:\s|@|$)/i', $text) === 1) {
+            return '#start';
+        }
+
         foreach (self::SUPPORTED_HASHTAGS as $hashtag) {
             if (preg_match('/(?:^|\s)' . preg_quote($hashtag, '/') . '(?=\s|$|[:،.])/u', $text) === 1) {
                 return $hashtag;
             }
+        }
+
+        $botUsername = ltrim((string) config('services.telegram-bot-api.username', ''), '@');
+        $replyFrom = $message['reply_to_message']['from'] ?? null;
+        $isReplyToBot = is_array($replyFrom) && (
+                ! empty($replyFrom['is_bot'])
+                || ($botUsername !== '' && strcasecmp((string) ($replyFrom['username'] ?? ''), $botUsername) === 0)
+            );
+
+        $mentionsAlex = preg_match('/(?:^|[\s،.؟!@])(الکس|آلکس|alex)(?=$|[\s،.؟!:.,])/iu', $text) === 1
+            || ($botUsername !== '' && stripos($text, '@' . $botUsername) !== false);
+
+        if ($isReplyToBot || $mentionsAlex) {
+            return '#الکس';
         }
 
         return null;

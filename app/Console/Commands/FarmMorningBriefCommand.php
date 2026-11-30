@@ -44,11 +44,14 @@ class FarmMorningBriefCommand extends Command
 
         // 1. Today's Shift
         if ($data['shifts']['has_schedule']) {
-            $shiftParts = array_map(
-                fn (array $s) => TelegramBotService::escape($s['name'])
-                    . ' (' . JalaliHelper::toPersianDigits($s['planned_hours']) . ' ساعت - ' . TelegramBotService::escape($s['shift_type_label']) . ')',
-                $data['shifts']['items']
-            );
+            $shiftParts = array_map(function (array $s) {
+                $userModel = ! empty($s['user_id']) ? \App\Models\User::find($s['user_id']) : null;
+                $nameTag = $userModel
+                    ? TelegramBotService::mentionTag($userModel, $s['name'])
+                    : TelegramBotService::escape($s['name']);
+
+                return $nameTag . ' (' . JalaliHelper::toPersianDigits($s['planned_hours']) . ' ساعت - ' . TelegramBotService::escape($s['shift_type_label']) . ')';
+            }, $data['shifts']['items']);
             $lines[] = '🧑‍🌾 <b>مسئول شیفت امروز:</b> ' . implode(' + ', $shiftParts);
         } else {
             $lines[] = '🧑‍🌾 <b>مسئول شیفت امروز:</b> برنامه شیفت ثبت نشده است.';
@@ -89,7 +92,7 @@ class FarmMorningBriefCommand extends Command
         }
         if ($pp['net_deficit_trays'] > 0) {
             $candidateStr = ! empty($pp['candidate_larvae_batches'])
-                ? ' | بچ‌های آماده شفیره‌گیری: ' . implode('، ', array_map(
+                ? ' | بچ‌های آماده شفیره‌گیری (الک ۳mm): ' . implode('، ', array_map(
                     fn (array $c) => "#{$c['batch_number']} (" . JalaliHelper::toPersianDigits($c['age_days']) . ' روز)',
                     $pp['candidate_larvae_batches']
                 ))
@@ -99,23 +102,23 @@ class FarmMorningBriefCommand extends Command
                 . JalaliHelper::toPersianDigits($pp['net_deficit_trays']) . " توری){$candidateStr}";
         }
 
-        // 4. Larval & Pupa Cohort Biological Actions Due Today
+        // 4. DreamWorm 2-Pass Sifting & Sizing Biological Actions
         $ba = $data['batch_actions'];
         $batchLines = [];
-        if (! empty($ba['egg_to_larvae_ready'])) {
-            $batchLines[] = '  • انتقال تخم‌وریزلارو به لارو (≥۲۸ روز): ' . $this->formatBatchList($ba['egg_to_larvae_ready']);
+        if (! empty($ba['first_sift_split_overdue'])) {
+            $batchLines[] = '  • 🔴 اولویت کودگیری اول و تقسیم ۱۵۰ گرمی (≥۶۵ روز): ' . $this->formatBatchList($ba['first_sift_split_overdue']);
         }
-        if (! empty($ba['larvae_sift_recharge_due'])) {
-            $batchLines[] = '  • الک فراس و شارژ سبوس (سیکل ۲۱ روزه): ' . $this->formatBatchList($ba['larvae_sift_recharge_due']);
+        if (! empty($ba['first_sift_split_window'])) {
+            $batchLines[] = '  • 🔀 پنجره بازرسی کودگیری اول و تقسیم ۱ به ۳ (روز ۴۵-۶۵): ' . $this->formatBatchList($ba['first_sift_split_window']);
         }
-        if (! empty($ba['larvae_split_window'])) {
-            $batchLines[] = '  • پنجره تقسیم تراکم (روز ۴۵-۴۸): ' . $this->formatBatchList($ba['larvae_split_window']);
+        if (! empty($ba['sizing_harvest_ready'])) {
+            $batchLines[] = '  • 🧺 آماده کودگیری دوم و سایزگیری ۳ / ۱.۵ / ۱.۷ میلی‌متر (روز ۸۰-۱۰۰): ' . $this->formatBatchList($ba['sizing_harvest_ready']);
         }
-        if (! empty($ba['larvae_harvest_ready'])) {
-            $batchLines[] = '  • آماده برداشت تجاری (≥۷۵ روز): ' . $this->formatBatchList($ba['larvae_harvest_ready']);
+        if (! empty($ba['stalled_over_100d'])) {
+            $batchLines[] = '  • ⚠️ بچ‌های معوق بالای ۱۰۰ روز (بررسی دما و الک ۱.۷mm): ' . $this->formatBatchList($ba['stalled_over_100d']);
         }
         if (! empty($ba['pupa_emergence_ready'])) {
-            $batchLines[] = '  • خروج سوسک از شفیره (≥۷ روز - آماده‌سازی توری ۳۰۰ گرمی): ' . $this->formatBatchList($ba['pupa_emergence_ready']);
+            $batchLines[] = '  • 🪲 خروج سوسک از شفیره (≥۷ روز - آماده‌سازی توری ۳۰۰ گرمی): ' . $this->formatBatchList($ba['pupa_emergence_ready']);
         }
         if (! empty($ba['pupa_overdue'])) {
             $batchLines[] = '  • ⚠️ پیگیری شفیره بالای ۱۴ روز: ' . $this->formatBatchList($ba['pupa_overdue']);
@@ -123,7 +126,7 @@ class FarmMorningBriefCommand extends Command
 
         if (! empty($batchLines)) {
             $lines[] = '';
-            $lines[] = '🧬 <b>عملیات بیولوژیک امروز سینی‌های پرورشی:</b>';
+            $lines[] = '🧬 <b>عملیات بیولوژیک و الک امروز سینی‌های پرورشی:</b>';
             $lines = array_merge($lines, $batchLines);
         }
 
@@ -136,17 +139,17 @@ class FarmMorningBriefCommand extends Command
         $branIcon = $fi['bran_alert'] === 'ok' ? '🌾' : '🔴';
 
         $lines[] = '';
-        $lines[] = "{$branIcon} <b>انبار سبوس و خوراک تخمینی امروز:</b> موجودی موثر "
+        $lines[] = "{$branIcon} <b>انبار سبوس و خوراک تخمینی:</b> موجودی موثر "
             . JalaliHelper::toPersianDigits($fi['effective_bran_stock_kg'])
             . " کیلوگرم (Runway: <b>{$runwayLabel}</b>)";
 
         if ($fi['bran_alert'] !== 'ok') {
-            $lines[] = '  🚨 <b>هشدار تدارکات:</b> موجودی سبوس زیر ۷ روز است! هماهنگی خرید فوری با یوسف و مهرداد عزیز.';
+            $warningDays = JalaliHelper::toPersianDigits($fi['bran_warning_days'] ?? 10);
+            $lines[] = "  🚨 <b>هشدار تدارکات:</b> موجودی سبوس زیر {$warningDays} روز است! هماهنگی خرید فوری با یوسف و مهرداد عزیز.";
         }
 
-        $lines[] = '  🥕 برآورد نیاز امروز: سبوس ~' . JalaliHelper::toPersianDigits($fi['active_daily_bran_rate_kg'])
-            . ' کیلو | هویج ~' . JalaliHelper::toPersianDigits($fi['estimated_daily_carrot_kg'])
-            . ' کیلو (یا تفاله ~' . JalaliHelper::toPersianDigits($fi['estimated_daily_carrot_pulp_kg']) . ' کیلو)';
+        $lines[] = '  🥕 برآورد خوراک سالن: سبوس تازه ~' . JalaliHelper::toPersianDigits($fi['active_daily_bran_rate_kg'])
+            . ' کیلو/روز | تفاله هویج یک‌روزدرمیان ~۲ بشکه (۵۰ کیلو)';
 
         $lines[] = '🏭 <b>اشغال سالن:</b> '
             . JalaliHelper::toPersianDigits($cap['used_trays']) . '/' . JalaliHelper::toPersianDigits($cap['total_capacity'])
@@ -167,7 +170,7 @@ class FarmMorningBriefCommand extends Command
             }
         }
 
-        // 7. Respectful AI Motivational Note (Deterministic fallback if AI unavailable)
+        // 7. Respectful AI Motivational Note
         $aiNote = $this->generateAiMotivation($data, $ai);
         $lines[] = '';
         $lines[] = '✨ ' . TelegramBotService::escape($aiNote);

@@ -6,6 +6,7 @@ use App\Models\DailyReport;
 use App\Models\InventoryMovement;
 use App\Models\Task;
 use App\Models\User;
+use App\Models\WorkSession;
 use App\Services\ChatMemoryService;
 use App\Services\MessengerService;
 use App\Services\OpenRouterService;
@@ -46,47 +47,57 @@ Extract production metrics from the Persian daily report into STRICT JSON only (
 Rules:
 - bran_bags: number of bran bags (گونی سبوس) if mentioned in bags, else null
 - bran_kg: number of bran kg if mentioned explicitly in kg/کیلو, else null
-- carrot_barrels: number of carrot barrels (بشکه هویج) if mentioned in barrels, else null
+- carrot_crates: number of fresh carrot crates/bags (لاغه هویج / کیسه هویج) if mentioned, else null
 - carrot_kg: number of fresh carrot kg if mentioned explicitly in kg/کیلو, else null
-- carrot_pulp_kg: number of carrot pulp/pomace kg (تفاله هویج) if mentioned, else 0 (note: 1 barrel = 40 kg if expressed in barrels of pulp)
+- carrot_pulp_barrels: number of carrot pulp barrels (بشکه تفاله / تفاله ۳ تا بشکه) if mentioned in barrels, else null
+- carrot_pulp_kg: number of carrot pulp kg (تفاله هویج به کیلو) if mentioned explicitly in kg, else null
 - larvae_harvested_kg: kg of harvested larvae (برداشت لارو), default 0
 - frass_kg: kg of harvested frass/manure (کود/فراس/الک), default 0
 - temperature: room temperature in Celsius (دما), else null
 - humidity: relative humidity percentage (رطوبت), else null
+- work_hours: total work hours mentioned (ساعت کار مثل ۳ ساعت + ۲ ساعت = 5), else null
 - mortality_status: one of "normal", "low", "elevated", "critical" (based on تلفات/مرگ‌ومیر), default "normal"
-- notes: short clean Persian summary of observations/problems, else null
+- notes: short clean Persian summary of observations/activities (e.g. آماده سازی غذا، مشمبا، تخم‌گیری و...), else null
 
 Return exact JSON keys:
-{"bran_bags":null,"bran_kg":null,"carrot_barrels":null,"carrot_kg":null,"carrot_pulp_kg":0,"larvae_harvested_kg":0,"frass_kg":0,"temperature":null,"humidity":null,"mortality_status":"normal","notes":null}
+{"bran_bags":null,"bran_kg":null,"carrot_crates":null,"carrot_kg":null,"carrot_pulp_barrels":null,"carrot_pulp_kg":null,"larvae_harvested_kg":0,"frass_kg":0,"temperature":null,"humidity":null,"work_hours":null,"mortality_status":"normal","notes":null}
 PROMPT;
 
         $parsed = $this->ai->extractJson($systemPrompt, $text);
 
         if ($parsed === null) {
-            $this->messenger->sendToPlatform(
-                $platform,
-                $chatId,
-                "{$name} عزیز، در خواندن متن گزارش مشکلی پیش آمد 🙏 لطفاً یک‌بار دیگر اعداد دما، رطوبت یا مصرف سبوس/هویج را شفاف‌تر ارسال بفرمایید.",
-                $messageId
+            $errMsg = $this->ai->buildUserFriendlyErrorMessage(
+                $name,
+                "{$name} عزیز، در خواندن متن گزارش مشکلی پیش آمد 🙏 لطفاً یک‌بار دیگر اعداد دما، رطوبت یا مصرف سبوس/هویج را شفاف‌تر ارسال بفرمایید."
             );
+
+            $this->messenger->sendToPlatform($platform, $chatId, $errMsg, $messageId);
 
             return;
         }
 
-        $branBagKg = (float) config('farm.units.bran_bag_kg', 50);
-        $carrotBarrelKg = (float) config('farm.units.carrot_barrel_kg', 40);
+        $branBagKg = (float) config('farm.units.bran_bag_kg', 33.0);
+        $pulpBarrelKg = (float) config('farm.units.carrot_pulp_barrel_kg', 25.0);
+        $carrotCrateKg = (float) config('farm.units.carrot_crate_kg', 32.5);
 
         $branKg = round(
             max(0, (float) ($parsed['bran_kg'] ?? 0)) + (max(0, (float) ($parsed['bran_bags'] ?? 0)) * $branBagKg),
             2
         );
         $carrotKg = round(
-            max(0, (float) ($parsed['carrot_kg'] ?? 0)) + (max(0, (float) ($parsed['carrot_barrels'] ?? 0)) * $carrotBarrelKg),
+            max(0, (float) ($parsed['carrot_kg'] ?? 0)) + (max(0, (float) ($parsed['carrot_crates'] ?? 0)) * $carrotCrateKg),
             2
         );
-        $carrotPulpKg = round(max(0, (float) ($parsed['carrot_pulp_kg'] ?? 0)), 2);
+        $carrotPulpKg = round(
+            max(0, (float) ($parsed['carrot_pulp_kg'] ?? 0)) + (max(0, (float) ($parsed['carrot_pulp_barrels'] ?? 0)) * $pulpBarrelKg),
+            2
+        );
         $larvaeKg = round(max(0, (float) ($parsed['larvae_harvested_kg'] ?? 0)), 2);
         $frassKg = round(max(0, (float) ($parsed['frass_kg'] ?? 0)), 2);
+
+        $workHours = isset($parsed['work_hours']) && is_numeric($parsed['work_hours'])
+            ? round(min(24.0, max(0.0, (float) $parsed['work_hours'])), 1)
+            : null;
 
         $temperature = isset($parsed['temperature']) && is_numeric($parsed['temperature'])
             ? round((float) $parsed['temperature'], 1)
@@ -100,7 +111,10 @@ PROMPT;
             ? $parsed['mortality_status']
             : 'normal';
 
-        $today = JalaliHelper::today()->toDateString();
+        $todayCarbon = JalaliHelper::today();
+        $today = $todayCarbon->toDateString();
+
+        $notes = trim((string) ($parsed['notes'] ?? ''));
 
         $report = DailyReport::create([
             'user_id' => $user->id,
@@ -114,7 +128,7 @@ PROMPT;
             'temperature' => $temperature,
             'humidity' => $humidity,
             'mortality_status' => $mortality,
-            'notes' => $parsed['notes'] ?? null,
+            'notes' => $notes !== '' ? $notes : null,
             'raw_message' => $text,
             'telegram_message_id' => $messageId,
         ]);
@@ -133,6 +147,20 @@ PROMPT;
             ]);
         }
 
+        $workSessionCreated = false;
+        if ($workHours !== null && $workHours > 0) {
+            $start = $todayCarbon->copy()->setTime(9, 0);
+            $end = $start->copy()->addMinutes((int) round($workHours * 60));
+
+            WorkSession::create([
+                'user_id' => $user->id,
+                'start_time' => $start,
+                'end_time' => $end,
+                'description' => 'ثبت خودکار از #گزارش: ' . ($notes !== '' ? $notes : 'فعالیت کارگاهی'),
+            ]);
+            $workSessionCreated = true;
+        }
+
         $aiReminder = $this->buildPersonalizedReminder($user, $report, $platform, $externalUserId);
 
         $jalaliDate = JalaliHelper::toJalaliDate($today);
@@ -142,19 +170,22 @@ PROMPT;
         ];
 
         if ($branKg > 0) {
-            $lines[] = '🌾 <b>مصرف سبوس:</b> ' . JalaliHelper::toPersianDigits($branKg) . ' کیلوگرم';
+            $lines[] = '🌾 <b>سبوس:</b> ' . JalaliHelper::toPersianDigits($branKg) . ' کیلوگرم';
         }
         if ($carrotKg > 0) {
-            $lines[] = '🥕 <b>مصرف هویج:</b> ' . JalaliHelper::toPersianDigits($carrotKg) . ' کیلوگرم';
+            $lines[] = '🥕 <b>هویج تازه:</b> ' . JalaliHelper::toPersianDigits($carrotKg) . ' کیلوگرم';
         }
         if ($carrotPulpKg > 0) {
-            $lines[] = '🥣 <b>مصرف تفاله هویج:</b> ' . JalaliHelper::toPersianDigits($carrotPulpKg) . ' کیلوگرم';
+            $lines[] = '🥣 <b>تفاله هویج:</b> ' . JalaliHelper::toPersianDigits($carrotPulpKg) . ' کیلوگرم';
         }
         if ($larvaeKg > 0) {
             $lines[] = '🪱 <b>برداشت لارو:</b> ' . JalaliHelper::toPersianDigits($larvaeKg) . ' کیلوگرم';
         }
         if ($frassKg > 0) {
             $lines[] = '🌱 <b>فراس (کود):</b> ' . JalaliHelper::toPersianDigits($frassKg) . ' کیلوگرم';
+        }
+        if ($workSessionCreated) {
+            $lines[] = '⏱ <b>ساعت کارکرد:</b> ' . JalaliHelper::toPersianDigits($workHours) . ' ساعت (در جلسات کاری ثبت شد)';
         }
         if ($temperature !== null || $humidity !== null) {
             $tStr = $temperature !== null ? JalaliHelper::toPersianDigits($temperature) . '°C' : '—';

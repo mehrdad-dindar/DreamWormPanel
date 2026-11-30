@@ -24,7 +24,7 @@ return [
     ],
 
     'messenger' => [
-        'dispatch_mode' => env('MESSENGER_DISPATCH_MODE', 'queue'), // queue | after_response | sync
+        'dispatch_mode' => env('MESSENGER_DISPATCH_MODE', 'queue'),
     ],
 
     'telegram-bot-api' => [
@@ -51,7 +51,11 @@ return [
     'openrouter' => [
         'api_key' => env('OPENROUTER_API_KEY'),
         'base_url' => env('OPENROUTER_BASE_URL', 'https://openrouter.ai/api/v1'),
-        'model' => env('OPENROUTER_MODEL', 'google/gemini-2.0-flash-001'),
+        'model' => env('OPENROUTER_MODEL', 'google/gemma-4-26b-a4b-it:free'),
+        'fallback_models' => array_values(array_filter(array_map(
+            'trim',
+            explode(',', (string) env('OPENROUTER_FALLBACK_MODELS', 'google/gemma-4-31b-it:free,particle-ai/particle-1:free,nvidia/nemotron-3.5-super-vl:free,nvidia/nemotron-3-ultra-550b-a55b:free,openrouter/free'))
+        ))),
         'timeout' => (int) env('OPENROUTER_TIMEOUT', 25),
         'site_url' => env('APP_URL', 'https://dreamworm.ir'),
         'app_name' => env('APP_NAME', 'DreamWorm ERP'),

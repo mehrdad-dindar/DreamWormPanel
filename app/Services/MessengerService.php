@@ -2,6 +2,8 @@
 
 namespace App\Services;
 
+use App\Models\User;
+
 class MessengerService
 {
     public const PLATFORM_TELEGRAM = 'telegram';
@@ -26,8 +28,30 @@ class MessengerService
     }
 
     /**
-     * Reply on the origin platform, and optionally mirror the confirmation to the other platform's team group.
+     * Send a direct private message (PV) to a user across Telegram and Bale.
+     * Returns true if at least one platform delivered successfully.
      */
+    public function sendDirectToUser(User $user, string $htmlText): bool
+    {
+        $delivered = false;
+
+        if ($user->telegram_id && filled(config('services.telegram-bot-api.token'))) {
+            $res = $this->telegram->sendMessage($user->telegram_id, $htmlText);
+            if (! empty($res['ok'])) {
+                $delivered = true;
+            }
+        }
+
+        if ($user->bale_id && $this->bale->isEnabled()) {
+            $res = $this->bale->sendMessage($user->bale_id, $htmlText);
+            if (! empty($res['ok'])) {
+                $delivered = true;
+            }
+        }
+
+        return $delivered;
+    }
+
     public function replyAndMirror(
         string $originPlatform,
         int|string $originChatId,
@@ -43,13 +67,13 @@ class MessengerService
 
         if ($originPlatform === self::PLATFORM_TELEGRAM && $this->bale->isEnabled()) {
             $baleTeamChatId = (string) config('services.bale.team_chat_id');
-            if ($baleTeamChatId !== '') {
+            if ($baleTeamChatId !== '' && (string) $originChatId !== $baleTeamChatId) {
                 $mirrored = "📡 <i>[همگام‌سازی از تلگرام]</i>\n{$htmlText}";
                 $this->bale->sendMessage($baleTeamChatId, $mirrored);
             }
         } elseif ($originPlatform === self::PLATFORM_BALE) {
             $telegramTeamChatId = (string) config('services.telegram-bot-api.team_chat_id');
-            if ($telegramTeamChatId !== '' && filled(config('services.telegram-bot-api.token'))) {
+            if ($telegramTeamChatId !== '' && (string) $originChatId !== $telegramTeamChatId && filled(config('services.telegram-bot-api.token'))) {
                 $mirrored = "📡 <i>[همگام‌سازی از بله]</i>\n{$htmlText}";
                 $this->telegram->sendMessage($telegramTeamChatId, $mirrored);
             }

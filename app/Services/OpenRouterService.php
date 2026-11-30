@@ -9,19 +9,57 @@ use Throwable;
 
 class OpenRouterService
 {
+    public const ERR_CONFIG = 'config';
+    public const ERR_RATE_LIMITED = 'rate_limited';
+    public const ERR_NETWORK = 'network';
+    public const ERR_PROVIDER = 'provider';
+    public const ERR_INVALID_JSON = 'invalid_json';
+
+    private ?array $lastError = null;
+
+    public function getLastError(): ?array
+    {
+        return $this->lastError;
+    }
+
+    public function buildUserFriendlyErrorMessage(string $respectfulName, string $unclearTextHint): string
+    {
+        $code = $this->lastError['code'] ?? self::ERR_INVALID_JSON;
+
+        return match ($code) {
+            self::ERR_RATE_LIMITED => "⏳ {$respectfulName} عزیز، سرویس هوش مصنوعی در این لحظه با ترافیک بالا و محدودیت موقت (خطای ۴۲۹) روبه‌روست. متن پیام شما ایرادی ندارد؛ لطفاً ۱ دقیقه دیگر مجدداً ارسال بفرمایید 🙏",
+            self::ERR_NETWORK => "🌐 {$respectfulName} عزیز، ارتباط با سرور پردازش هوشمند موقتاً برقرار نشد. لطفاً لحظاتی دیگر مجدداً ارسال بفرمایید 🙏",
+            self::ERR_CONFIG => "⚙️ {$respectfulName} عزیز، تنظیمات کلید سرویس هوشمند در سرور ناقص است. لطفاً به مهرداد اطلاع دهید.",
+            self::ERR_PROVIDER => "⚠️ {$respectfulName} عزیز، در حال حاضر سرویس‌دهنده هوش مصنوعی خطای موقت برگرداند. لطفاً کمی بعد مجدداً تلاش بفرمایید 🙏",
+            default => $unclearTextHint,
+        };
+    }
+
     public function extractJson(string $systemPrompt, string $userMessage, int $maxTokens = 600): ?array
     {
+        $this->lastError = null;
         $raw = $this->chatCompletion($systemPrompt, $userMessage, 0.1, $maxTokens, true);
 
         if ($raw === null) {
             return null;
         }
 
-        return $this->parseSanitizedJson($raw);
+        $decoded = $this->parseSanitizedJson($raw);
+        if ($decoded === null) {
+            $this->lastError = [
+                'code' => self::ERR_INVALID_JSON,
+                'status' => 200,
+                'message' => 'Response could not be decoded as JSON.',
+            ];
+        }
+
+        return $decoded;
     }
 
     public function generateText(string $systemPrompt, string $userPrompt, int $maxTokens = 500): ?string
     {
+        $this->lastError = null;
+
         return $this->chatCompletion($systemPrompt, $userPrompt, 0.4, $maxTokens, false);
     }
 
@@ -34,15 +72,21 @@ class OpenRouterService
     ): ?string {
         $apiKey = (string) config('services.openrouter.api_key');
         $baseUrl = rtrim((string) config('services.openrouter.base_url'), '/');
-        $model = (string) config('services.openrouter.model');
+        $primaryModel = (string) config('services.openrouter.model', 'google/gemma-4-26b-a4b-it:free');
+        $fallbackModels = (array) config('services.openrouter.fallback_models', []);
         $timeout = (int) config('services.openrouter.timeout', 25);
         $proxySecret = (string) config('services.telegram-bot-api.proxy_secret', '');
 
         if ($apiKey === '') {
+            $this->lastError = ['code' => self::ERR_CONFIG, 'status' => 500, 'message' => 'Missing OpenRouter API key.'];
             Log::error('OpenRouter API key is not configured.');
 
             return null;
         }
+
+        $modelsChain = array_values(array_unique(array_filter(array_merge([$primaryModel], $fallbackModels))));
+        // OpenRouter `models` fallback array accepts up to 3 fallback models cleanly
+        $modelsParam = array_slice($modelsChain, 0, 4);
 
         $headers = [
             'HTTP-Referer' => (string) config('services.openrouter.site_url'),
@@ -53,7 +97,8 @@ class OpenRouterService
         }
 
         $payload = [
-            'model' => $model,
+            'model' => $primaryModel,
+            'models' => $modelsParam,
             'temperature' => $temperature,
             'max_tokens' => $maxTokens,
             'messages' => [
@@ -70,9 +115,9 @@ class OpenRouterService
             $response = Http::withToken($apiKey)
                 ->withHeaders($headers)
                 ->timeout($timeout)
-                ->retry(1, 500)
                 ->post("{$baseUrl}/chat/completions", $payload);
 
+            // Some free models reject response_format=json_object with 400
             if ($jsonMode && $response->status() === 400) {
                 unset($payload['response_format']);
                 $response = Http::withToken($apiKey)
@@ -81,9 +126,28 @@ class OpenRouterService
                     ->post("{$baseUrl}/chat/completions", $payload);
             }
 
+            // Second-chance direct retry on openrouter/free if 429 or 5xx occurred
+            if (in_array($response->status(), [429, 500, 502, 503, 504], true)) {
+                usleep(900000); // 0.9s brief backoff
+                unset($payload['response_format'], $payload['models']);
+                $payload['model'] = 'openrouter/free';
+
+                $response = Http::withToken($apiKey)
+                    ->withHeaders($headers)
+                    ->timeout($timeout)
+                    ->post("{$baseUrl}/chat/completions", $payload);
+            }
+
             if (! $response->successful()) {
+                $status = $response->status();
+                $this->lastError = [
+                    'code' => $status === 429 ? self::ERR_RATE_LIMITED : self::ERR_PROVIDER,
+                    'status' => $status,
+                    'message' => $response->body(),
+                ];
+
                 Log::error('OpenRouter request failed', [
-                    'status' => $response->status(),
+                    'status' => $status,
                     'body' => $response->body(),
                 ]);
 
@@ -94,6 +158,12 @@ class OpenRouterService
 
             return is_string($content) ? trim($content) : null;
         } catch (Throwable $e) {
+            $this->lastError = [
+                'code' => self::ERR_NETWORK,
+                'status' => 0,
+                'message' => $e->getMessage(),
+            ];
+
             Log::error('OpenRouter exception', ['error' => $e->getMessage()]);
 
             return null;

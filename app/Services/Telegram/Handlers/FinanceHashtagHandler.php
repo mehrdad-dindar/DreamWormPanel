@@ -62,11 +62,21 @@ PROMPT;
 
         $parsed = $this->ai->extractJson($systemPrompt, $text);
 
-        if ($parsed === null || (int) ($parsed['amount_toman'] ?? 0) <= 0) {
+        if ($parsed === null) {
+            $errMsg = $this->ai->buildUserFriendlyErrorMessage(
+                $name,
+                "{$name} عزیز، مبلغ یا جزئیات تراکنش مالی مشخص نبود 🙏 لطفاً مبلغ دقیق (به تومان) و بابت آن را دوباره ارسال بفرمایید."
+            );
+            $this->messenger->sendToPlatform($platform, $chatId, $errMsg, $messageId);
+
+            return;
+        }
+
+        if ((int) ($parsed['amount_toman'] ?? 0) <= 0) {
             $this->messenger->sendToPlatform(
                 $platform,
                 $chatId,
-                "{$name} عزیز، مبلغ یا جزئیات تراکنش مالی مشخص نبود 🙏 لطفاً مبلغ دقیق (به تومان) و بابت آن را دوباره ارسال بفرمایید.",
+                "{$name} عزیز، مبلغ تراکنش مشخص نبود 🙏 لطفاً مبلغ دقیق (به تومان) را کنار شرح تراکنش بنویسید.",
                 $messageId
             );
 
