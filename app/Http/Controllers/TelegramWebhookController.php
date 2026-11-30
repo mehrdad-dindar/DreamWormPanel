@@ -23,36 +23,72 @@ class TelegramWebhookController extends Controller
     {
         $payload = $request->all();
         $updateId = $payload['update_id'] ?? null;
-        $message = $payload['message'] ?? null;
 
-        if (! $updateId || ! is_array($message)) {
-            return response()->json(['ok' => true, 'ignored' => 'unsupported_update']);
+        if (! $updateId) {
+            return response()->json(['ok' => true, 'ignored' => 'missing_update_id']);
         }
 
-        if (! empty($message['from']['is_bot'])) {
-            return response()->json(['ok' => true, 'ignored' => 'bot_message']);
+        // Handle Inline Keyboard CallbackQuery
+        if (isset($payload['callback_query']) && is_array($payload['callback_query'])) {
+            $cb = $payload['callback_query'];
+            if (! empty($cb['from']['is_bot'])) {
+                return response()->json(['ok' => true, 'ignored' => 'bot_callback']);
+            }
+
+            return $this->enqueueUpdate(
+                platform: MessengerService::PLATFORM_TELEGRAM,
+                updateId: (int) $updateId,
+                messageId: isset($cb['message']['message_id']) ? (int) $cb['message']['message_id'] : null,
+                chatId: isset($cb['message']['chat']['id']) ? (int) $cb['message']['chat']['id'] : null,
+                userId: isset($cb['from']['id']) ? (int) $cb['from']['id'] : null,
+                routeTag: '#callback',
+                payload: $payload
+            );
+        }
+
+        $message = $payload['message'] ?? null;
+        if (! is_array($message) || ! empty($message['from']['is_bot'])) {
+            return response()->json(['ok' => true, 'ignored' => 'unsupported_or_bot_message']);
         }
 
         $text = trim((string) ($message['text'] ?? $message['caption'] ?? ''));
-
         if ($text === '') {
             return response()->json(['ok' => true, 'ignored' => 'empty_text']);
         }
 
-        $hashtag = $this->extractFirstSupportedHashtag($text);
-
-        if ($hashtag === null) {
-            return response()->json(['ok' => true, 'ignored' => 'no_supported_hashtag']);
+        $routeTag = $this->detectRouteTag($text, $message);
+        if ($routeTag === null) {
+            return response()->json(['ok' => true, 'ignored' => 'not_addressed_to_bot']);
         }
 
+        return $this->enqueueUpdate(
+            platform: MessengerService::PLATFORM_TELEGRAM,
+            updateId: (int) $updateId,
+            messageId: isset($message['message_id']) ? (int) $message['message_id'] : null,
+            chatId: isset($message['chat']['id']) ? (int) $message['chat']['id'] : null,
+            userId: isset($message['from']['id']) ? (int) $message['from']['id'] : null,
+            routeTag: $routeTag,
+            payload: $payload
+        );
+    }
+
+    private function enqueueUpdate(
+        string $platform,
+        int $updateId,
+        ?int $messageId,
+        ?int $chatId,
+        ?int $userId,
+        string $routeTag,
+        array $payload
+    ): JsonResponse {
         try {
             $updateRecord = TelegramUpdate::create([
-                'platform' => MessengerService::PLATFORM_TELEGRAM,
-                'update_id' => (int) $updateId,
-                'message_id' => isset($message['message_id']) ? (int) $message['message_id'] : null,
-                'chat_id' => isset($message['chat']['id']) ? (int) $message['chat']['id'] : null,
-                'telegram_user_id' => isset($message['from']['id']) ? (int) $message['from']['id'] : null,
-                'hashtag' => $hashtag,
+                'platform' => $platform,
+                'update_id' => $updateId,
+                'message_id' => $messageId,
+                'chat_id' => $chatId,
+                'telegram_user_id' => $userId,
+                'hashtag' => $routeTag,
                 'status' => TelegramUpdate::STATUS_QUEUED,
             ]);
         } catch (QueryException) {
@@ -68,12 +104,30 @@ class TelegramWebhookController extends Controller
         return response()->json(['ok' => true, 'queued' => true]);
     }
 
-    private function extractFirstSupportedHashtag(string $text): ?string
+    private function detectRouteTag(string $text, array $message): ?string
     {
+        if (preg_match('/^\/start(?:\s|@|$)/i', $text) === 1) {
+            return '#start';
+        }
+
         foreach (self::SUPPORTED_HASHTAGS as $hashtag) {
             if (preg_match('/(?:^|\s)' . preg_quote($hashtag, '/') . '(?=\s|$|[:،.])/u', $text) === 1) {
                 return $hashtag;
             }
+        }
+
+        $botUsername = ltrim((string) config('services.telegram-bot-api.username', ''), '@');
+        $replyFrom = $message['reply_to_message']['from'] ?? null;
+        $isReplyToBot = is_array($replyFrom) && (
+                ! empty($replyFrom['is_bot'])
+                || ($botUsername !== '' && strcasecmp((string) ($replyFrom['username'] ?? ''), $botUsername) === 0)
+            );
+
+        $mentionsAlex = preg_match('/(?:^|[\s،.؟!@])(الکس|آلکس|alex)(?=$|[\s،.؟!:.,])/iu', $text) === 1
+            || ($botUsername !== '' && stripos($text, '@' . $botUsername) !== false);
+
+        if ($isReplyToBot || $mentionsAlex) {
+            return '#الکس';
         }
 
         return null;

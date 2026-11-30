@@ -79,12 +79,11 @@ PROMPT;
         $parsed = $this->ai->extractJson($systemPrompt, $text);
 
         if ($parsed === null) {
-            $this->messenger->sendToPlatform(
-                $platform,
-                $chatId,
-                "{$name} عزیز، پیام #بچ قابل تشخیص نبود 🙏 لطفاً شماره توری (۱ تا ۵۰) یا شماره بچ و تعداد سینی را واضح‌تر بفرمایید.",
-                $messageId
+            $errMsg = $this->ai->buildUserFriendlyErrorMessage(
+                $name,
+                "{$name} عزیز، پیام #بچ قابل تشخیص نبود 🙏 لطفاً شماره توری (۱ تا ۵۰) یا شماره بچ و تعداد سینی را واضح‌تر بفرمایید."
             );
+            $this->messenger->sendToPlatform($platform, $chatId, $errMsg, $messageId);
 
             return;
         }

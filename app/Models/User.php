@@ -187,4 +187,9 @@ class User extends Authenticatable implements FilamentUser, HasMedia, HasAvatar
     {
         return $this->hasMany(ChatMemory::class);
     }
+
+    public function partnerProfile(): HasOne
+    {
+        return $this->hasOne(PartnerProfile::class);
+    }
 }

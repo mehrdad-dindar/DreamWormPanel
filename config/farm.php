@@ -7,7 +7,7 @@ return [
     |--------------------------------------------------------------------------
     */
     'facility_area_sqm' => 200,
-    'total_tray_capacity' => 1600,
+    'total_tray_capacity' => 1600, // Includes the 50 breeder mesh boxes
 
     /*
     |--------------------------------------------------------------------------
@@ -24,12 +24,14 @@ return [
 
     /*
     |--------------------------------------------------------------------------
-    | Unit Conversion Rules (Deterministic PHP)
+    | Unit Conversion Rules (Calibrated to DreamWorm Workshop)
     |--------------------------------------------------------------------------
     */
     'units' => [
-        'bran_bag_kg' => 50,
-        'carrot_barrel_kg' => 40,
+        'bran_bag_kg' => 33.0,
+        'carrot_pulp_barrel_kg' => 25.0,
+        'carrot_crate_kg' => 32.5, // لاغه هویج ۲۵ تا ۴۰ کیلوگرم
+        'starter_fresh_bran_per_tray_kg' => 1.0, // + 1 kg recycled bran from 1.5mm sifting
     ],
 
     /*
@@ -38,7 +40,7 @@ return [
     |--------------------------------------------------------------------------
     */
     'inventory' => [
-        'bran_warning_runway_days' => 7,
+        'bran_warning_runway_days' => 10,
         'actual_avg_lookback_days' => 14,
         'min_actual_days_for_avg' => 3,
     ],
@@ -55,21 +57,21 @@ return [
     */
     'feed_estimates' => [
         'bran_kg_per_tray_day' => [
-            'egg_micro' => 0.030,
-            'larvae' => 0.085,
-            'beetle' => 0.070,
+            'egg_micro' => 0.020,
+            'larvae' => 0.045,
+            'beetle' => 0.055,
             'pupa' => 0.000,
         ],
         'carrot_kg_per_tray_day' => [
             'egg_micro' => 0.005,
-            'larvae' => 0.060,
-            'beetle' => 0.045,
+            'larvae' => 0.045,
+            'beetle' => 0.040,
             'pupa' => 0.000,
         ],
         'carrot_pulp_kg_per_tray_day' => [
             'egg_micro' => 0.005,
-            'larvae' => 0.075,
-            'beetle' => 0.055,
+            'larvae' => 0.060,
+            'beetle' => 0.050,
             'pupa' => 0.000,
         ],
     ],
@@ -87,17 +89,19 @@ return [
         'breeder_sort_after_cycle' => 8,     // Live/dead sorting & 400g consolidation
         'breeder_retire_after_cycle' => 11,  // Mandatory retirement/culling
 
-        'pupa_grams_per_breeder_tray' => 350, // ~15% emergence/loss buffer for 300g tray
-        'cycle8_box_retention_rate' => 0.75,  // ~25% box reduction due to 300g -> 400g consolidation
+        'pupa_grams_per_breeder_tray' => 350,
+        'cycle8_box_retention_rate' => 0.75,
 
-        'beetle_transfer_interval_days' => 10,
         'beetle_cull_warning_days' => 70,
-        'egg_to_larvae_days' => 28,
-        'larvae_sift_interval_days' => 21,
-        'larvae_split_min_days' => 45,
-        'larvae_split_max_days' => 48,
-        'larvae_pupation_candidate_days' => 65,
-        'larvae_harvest_min_days' => 75,
+
+        // DreamWorm 2-pass Sifting & Sizing Protocol
+        'first_sift_split_min_days' => 45,     // First frass sift + 150g split (1 -> 3 trays)
+        'first_sift_split_max_days' => 65,
+        'larvae_pupation_candidate_days' => 75, // 3mm sieve starts harvesting quality pupae
+        'harvest_sizing_min_days' => 80,        // Second sift & 3mm / 1.5mm / 1.7mm grading
+        'harvest_sizing_max_days' => 100,
+        'stalled_warning_days' => 100,          // Overdue cohorts needing audit
+
         'pupa_emergence_days' => 7,
         'pupa_overdue_days' => 14,
         'pupation_pipeline_lookahead_days' => 21,

@@ -90,6 +90,18 @@ class Batch extends Model
         return max(0, (int) $start->copy()->startOfDay()->diffInDays($ref, false));
     }
 
+    public function daysSinceEggDate(?Carbon $referenceDate = null): int
+    {
+        $start = $this->egg_date ?? $this->stage_started_at;
+        if (! $start) {
+            return 0;
+        }
+
+        $ref = ($referenceDate ?? JalaliHelper::today())->copy()->startOfDay();
+
+        return max(0, (int) $start->copy()->startOfDay()->diffInDays($ref, false));
+    }
+
     public function parentBatch(): BelongsTo
     {
         return $this->belongsTo(self::class, 'parent_batch_id');

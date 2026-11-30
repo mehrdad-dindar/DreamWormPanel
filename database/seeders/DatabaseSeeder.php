@@ -14,6 +14,7 @@ class DatabaseSeeder extends Seeder
             UserSeeder::class,
             BreederTraySeeder::class,
             FarmPermissionsSeeder::class,
+            PartnerProfileSeeder::class,
         ]);
     }
 }

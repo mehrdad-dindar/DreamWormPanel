@@ -2,6 +2,8 @@
 
 namespace App\Services;
 
+use App\Models\User;
+
 class MessengerService
 {
     public const PLATFORM_TELEGRAM = 'telegram';
@@ -16,26 +18,68 @@ class MessengerService
         string $platform,
         int|string $chatId,
         string $htmlText,
-        ?int $replyToMessageId = null
+        ?int $replyToMessageId = null,
+        ?array $replyMarkup = null
     ): array {
         if ($platform === self::PLATFORM_BALE) {
-            return $this->bale->sendMessage($chatId, $htmlText, $replyToMessageId);
+            return $this->bale->sendMessage($chatId, $htmlText, $replyToMessageId, $replyMarkup);
         }
 
-        return $this->telegram->sendMessage($chatId, $htmlText, $replyToMessageId);
+        return $this->telegram->sendMessage($chatId, $htmlText, $replyToMessageId, 'HTML', $replyMarkup);
     }
 
-    /**
-     * Reply on the origin platform, and optionally mirror the confirmation to the other platform's team group.
-     */
+    public function answerCallbackQuery(
+        string $platform,
+        string $callbackQueryId,
+        ?string $text = null,
+        bool $showAlert = false
+    ): array {
+        if ($platform === self::PLATFORM_BALE) {
+            return $this->bale->answerCallbackQuery($callbackQueryId, $text, $showAlert);
+        }
+
+        return $this->telegram->answerCallbackQuery($callbackQueryId, $text, $showAlert);
+    }
+
+    public function downloadFile(string $platform, string $fileId): ?string
+    {
+        if ($platform === self::PLATFORM_BALE) {
+            return $this->bale->downloadFile($fileId);
+        }
+
+        return $this->telegram->downloadFile($fileId);
+    }
+
+    public function sendDirectToUser(User $user, string $htmlText, ?array $replyMarkup = null): bool
+    {
+        $delivered = false;
+
+        if ($user->telegram_id && filled(config('services.telegram-bot-api.token'))) {
+            $res = $this->telegram->sendMessage($user->telegram_id, $htmlText, null, 'HTML', $replyMarkup);
+            if (! empty($res['ok'])) {
+                $delivered = true;
+            }
+        }
+
+        if ($user->bale_id && $this->bale->isEnabled()) {
+            $res = $this->bale->sendMessage($user->bale_id, $htmlText, null, $replyMarkup);
+            if (! empty($res['ok'])) {
+                $delivered = true;
+            }
+        }
+
+        return $delivered;
+    }
+
     public function replyAndMirror(
         string $originPlatform,
         int|string $originChatId,
         ?int $originMessageId,
         string $htmlText,
-        bool $mirrorToOtherPlatform = true
+        bool $mirrorToOtherPlatform = true,
+        ?array $replyMarkup = null
     ): void {
-        $this->sendToPlatform($originPlatform, $originChatId, $htmlText, $originMessageId);
+        $this->sendToPlatform($originPlatform, $originChatId, $htmlText, $originMessageId, $replyMarkup);
 
         if (! $mirrorToOtherPlatform || ! config('services.bale.mirror_cross_platform', true)) {
             return;
@@ -43,38 +87,38 @@ class MessengerService
 
         if ($originPlatform === self::PLATFORM_TELEGRAM && $this->bale->isEnabled()) {
             $baleTeamChatId = (string) config('services.bale.team_chat_id');
-            if ($baleTeamChatId !== '') {
+            if ($baleTeamChatId !== '' && (string) $originChatId !== $baleTeamChatId) {
                 $mirrored = "📡 <i>[همگام‌سازی از تلگرام]</i>\n{$htmlText}";
-                $this->bale->sendMessage($baleTeamChatId, $mirrored);
+                $this->bale->sendMessage($baleTeamChatId, $mirrored, null, $replyMarkup);
             }
         } elseif ($originPlatform === self::PLATFORM_BALE) {
             $telegramTeamChatId = (string) config('services.telegram-bot-api.team_chat_id');
-            if ($telegramTeamChatId !== '' && filled(config('services.telegram-bot-api.token'))) {
+            if ($telegramTeamChatId !== '' && (string) $originChatId !== $telegramTeamChatId && filled(config('services.telegram-bot-api.token'))) {
                 $mirrored = "📡 <i>[همگام‌سازی از بله]</i>\n{$htmlText}";
-                $this->telegram->sendMessage($telegramTeamChatId, $mirrored);
+                $this->telegram->sendMessage($telegramTeamChatId, $mirrored, null, 'HTML', $replyMarkup);
             }
         }
     }
 
-    public function broadcastToTeam(string $htmlText): void
+    public function broadcastToTeam(string $htmlText, ?array $replyMarkup = null): void
     {
         if (filled(config('services.telegram-bot-api.token')) && filled(config('services.telegram-bot-api.team_chat_id'))) {
-            $this->telegram->sendTeamMessage($htmlText);
+            $this->telegram->sendTeamMessage($htmlText, $replyMarkup);
         }
 
         if ($this->bale->isEnabled() && filled(config('services.bale.team_chat_id'))) {
-            $this->bale->sendTeamMessage($htmlText);
+            $this->bale->sendTeamMessage($htmlText, $replyMarkup);
         }
     }
 
-    public function broadcastToPartners(string $htmlText): void
+    public function broadcastToPartners(string $htmlText, ?array $replyMarkup = null): void
     {
         if (filled(config('services.telegram-bot-api.token'))) {
-            $this->telegram->sendPartnersMessage($htmlText);
+            $this->telegram->sendPartnersMessage($htmlText, $replyMarkup);
         }
 
         if ($this->bale->isEnabled()) {
-            $this->bale->sendPartnersMessage($htmlText);
+            $this->bale->sendPartnersMessage($htmlText, $replyMarkup);
         }
     }
 }

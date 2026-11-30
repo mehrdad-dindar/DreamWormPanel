@@ -54,11 +54,21 @@ PROMPT;
 
         $parsed = $this->ai->extractJson($systemPrompt, $text);
 
-        if ($parsed === null || trim((string) ($parsed['description'] ?? '')) === '') {
+        if ($parsed === null) {
+            $errMsg = $this->ai->buildUserFriendlyErrorMessage(
+                $name,
+                "{$name} عزیز، شرح وظیفه یا مسئول آن واضح نبود 🙏 لطفاً مجدداً با ذکر مجری و شرح کار ارسال بفرمایید."
+            );
+            $this->messenger->sendToPlatform($platform, $chatId, $errMsg, $messageId);
+
+            return;
+        }
+
+        if (trim((string) ($parsed['description'] ?? '')) === '') {
             $this->messenger->sendToPlatform(
                 $platform,
                 $chatId,
-                "{$name} عزیز، شرح وظیفه یا مسئول آن واضح نبود 🙏 لطفاً مجدداً با ذکر مجری و شرح کار ارسال بفرمایید.",
+                "{$name} عزیز، شرح وظیفه خالی بود 🙏 لطفاً شرح کار را بنویسید.",
                 $messageId
             );
 
@@ -90,8 +100,10 @@ PROMPT;
             'telegram_message_id' => $messageId,
         ]);
 
-        $assigneeLabel = $task->assignee_name ?: 'تعیین‌نشده';
-        $accountableLabel = $accountableUser->respectfulName();
+        $assigneeLabel = $assigneeUser
+            ? TelegramBotService::mentionTag($assigneeUser)
+            : TelegramBotService::escape(($task->assignee_name ?: 'تعیین‌نشده') . ' عزیز');
+        $accountableLabel = TelegramBotService::mentionTag($accountableUser, $accountableUser->respectfulName());
         $typeLabel = Task::typeLabels()[$taskType] ?? 'روزانه';
         $deadlineLabel = $deadline ? JalaliHelper::toJalaliDate($deadline) : 'تعیین‌نشده';
 
@@ -99,15 +111,26 @@ PROMPT;
             '📌 <b>وظیفه جدید ثبت شد</b>',
             "🆔 <b>کد پیگیری:</b> <code>{$code}</code>",
             '🗂 <b>نوع کار:</b> ' . TelegramBotService::escape($typeLabel),
-            '👤 <b>مجری:</b> ' . TelegramBotService::escape($assigneeLabel . ' عزیز'),
-            '🧭 <b>مسئول پیگیری:</b> ' . TelegramBotService::escape($accountableLabel),
+            "👤 <b>مجری:</b> {$assigneeLabel}",
+            "🧭 <b>مسئول پیگیری:</b> {$accountableLabel}",
             '📅 <b>موعد:</b> ' . TelegramBotService::escape($deadlineLabel),
             '📝 <b>شرح:</b> ' . TelegramBotService::escape($task->description),
             '',
             "<i>برای ثبت انجام، کافیست پیام دهید:</i> <code>#انجام {$code}</code>",
         ]);
 
-        $this->messenger->replyAndMirror($platform, $chatId, $messageId, $reply);
+        $replyMarkup = [
+            'inline_keyboard' => [
+                [
+                    [
+                        'text' => "✅ ثبت انجام {$code}",
+                        'callback_data' => "task:done:{$code}",
+                    ],
+                ],
+            ],
+        ];
+
+        $this->messenger->replyAndMirror($platform, $chatId, $messageId, $reply, true, $replyMarkup);
 
         $this->memory->rememberTurn($platform, $externalUserId, $user, '#وظیفه', $text, strip_tags($reply));
     }

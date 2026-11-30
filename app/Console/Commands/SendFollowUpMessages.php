@@ -2,35 +2,29 @@
 
 namespace App\Console\Commands;
 
-use App\Events\FifteenDaysPassed;
 use App\Jobs\SendReminderSms;
 use App\Models\Order;
+use App\Support\JalaliHelper;
 use Illuminate\Console\Command;
 
 class SendFollowUpMessages extends Command
 {
-    /**
-     * The name and signature of the console command.
-     *
-     * @var string
-     */
     protected $signature = 'dreamworm:send-follow-up-sms';
 
-    /**
-     * The console command description.
-     *
-     * @var string
-     */
-    protected $description = 'Command description';
+    protected $description = 'Send automated 15-day follow-up SMS to customers with valid phone numbers';
 
-    /**
-     * Execute the console command.
-     */
-    public function handle()
+    public function handle(): int
     {
+        $targetDate = JalaliHelper::today()->subDays(15)->toDateString();
+
         $orders = Order::with('customer')
-            ->whereDate('created_at', now()->subDays(15))
-            ->get();
+            ->whereDate('created_at', $targetDate)
+            ->where('status', '!=', 'cancelled')
+            ->whereHas('customer', function ($query) {
+                $query->whereNotNull('phone')->where('phone', '!=', '');
+            })
+            ->get()
+            ->unique('customer_id');
 
         foreach ($orders as $order) {
             if ($order->customer) {
@@ -39,15 +33,10 @@ class SendFollowUpMessages extends Command
         }
 
         info('Fifteen-day reminders dispatched successfully.', [
-            $orders->map(function ($order) {
-                return [
-                    "user_id" => $order->user_id,
-                    "phone" => $order->customer->phone,
-                    "order_id" => $order->id,
-                    "order_price" => $order->price,
-                    "created_at" => $order->created_at,
-                ];
-            })
+            'count' => $orders->count(),
+            'target_date' => $targetDate,
         ]);
+
+        return self::SUCCESS;
     }
 }

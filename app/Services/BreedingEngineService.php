@@ -155,19 +155,17 @@ class BreedingEngineService
         $retireCycle = (int) config('farm.breeding.breeder_retire_after_cycle', 11);
         $gramsPerTray = (int) config('farm.breeding.pupa_grams_per_breeder_tray', 350);
         $retentionRate = (float) config('farm.breeding.cycle8_box_retention_rate', 0.75);
-        $candidateMinDays = (int) config('farm.breeding.larvae_pupation_candidate_days', 65);
+        $candidateMinDays = (int) config('farm.breeding.larvae_pupation_candidate_days', 75);
 
-        $cyclesInLookahead = (int) floor($lookaheadDays / max(1, $intervalDays)); // e.g., 4 cycles in 21 days
+        $cyclesInLookahead = (int) floor($lookaheadDays / max(1, $intervalDays));
 
         $inUse = $allTrays->whereIn('status', [BreederTray::STATUS_ACTIVE, BreederTray::STATUS_SORTING]);
         $emptyNow = $allTrays->where('status', BreederTray::STATUS_EMPTY)->count();
 
-        // Trays reaching cycle 11 within lookahead window
         $retiringWithinWindow = $inUse->filter(
             fn (BreederTray $t) => $t->egg_harvest_count >= ($retireCycle - $cyclesInLookahead)
         )->count();
 
-        // Trays reaching cycle 8 within lookahead window (will shrink by ~25% when consolidated to 400g)
         $sortingWithinWindow = $inUse->filter(
             fn (BreederTray $t) => $t->egg_harvest_count >= ($sortCycle - $cyclesInLookahead)
                 && $t->egg_harvest_count < $sortCycle
@@ -176,7 +174,6 @@ class BreedingEngineService
         $expectedCycle8Shrinkage = (int) round($sortingWithinWindow * (1 - $retentionRate));
         $totalTraysNeeded = $emptyNow + $retiringWithinWindow + $expectedCycle8Shrinkage;
 
-        // Active pupa cohorts currently maturing
         $activePupae = $activeBatches->where('stage', Batch::STAGE_PUPA);
         $activePupaGrams = (int) $activePupae->sum(function (Batch $batch) use ($gramsPerTray) {
             return $batch->pupa_weight_grams ?: ($batch->actual_boxes * $gramsPerTray);
@@ -186,12 +183,11 @@ class BreedingEngineService
         $netDeficitTrays = max(0, $totalTraysNeeded - $pipelineSupplyTrays);
         $neededPupaGrams = $netDeficitTrays * $gramsPerTray;
 
-        // Candidate larvae batches ready for high-quality pupation
         $candidates = $activeBatches
             ->where('stage', Batch::STAGE_LARVAE)
             ->map(fn (Batch $batch) => [
                 'batch_number' => $batch->batch_number,
-                'age_days' => $batch->daysInCurrentStage($today),
+                'age_days' => $batch->daysSinceEggDate($today),
                 'boxes' => $batch->actual_boxes,
             ])
             ->filter(fn (array $item) => $item['age_days'] >= $candidateMinDays)
@@ -200,7 +196,6 @@ class BreedingEngineService
             ->take(5)
             ->all();
 
-        // Quality tracking over last 30 days
         $recentPupations = Batch::query()
             ->where('stage', Batch::STAGE_PUPA)
             ->whereDate('created_at', '>=', $today->copy()->subDays(30)->toDateString())
@@ -231,52 +226,55 @@ class BreedingEngineService
 
     private function analyzeBatchActions(Collection $activeBatches, Carbon $today): array
     {
-        $eggToLarvaeDays = (int) config('farm.breeding.egg_to_larvae_days', 28);
-        $siftInterval = (int) config('farm.breeding.larvae_sift_interval_days', 21);
-        $splitMin = (int) config('farm.breeding.larvae_split_min_days', 45);
-        $splitMax = (int) config('farm.breeding.larvae_split_max_days', 48);
-        $harvestMin = (int) config('farm.breeding.larvae_harvest_min_days', 75);
+        $splitMin = (int) config('farm.breeding.first_sift_split_min_days', 45);
+        $splitMax = (int) config('farm.breeding.first_sift_split_max_days', 65);
+        $harvestMin = (int) config('farm.breeding.harvest_sizing_min_days', 80);
+        $stalledDays = (int) config('farm.breeding.stalled_warning_days', 100);
         $pupaEmergenceDays = (int) config('farm.breeding.pupa_emergence_days', 7);
         $pupaOverdueDays = (int) config('farm.breeding.pupa_overdue_days', 14);
         $beetleCullDays = (int) config('farm.breeding.beetle_cull_warning_days', 70);
 
         $actions = [
-            'egg_to_larvae_ready' => [],
-            'larvae_sift_recharge_due' => [],
-            'larvae_split_window' => [],
-            'larvae_harvest_ready' => [],
+            'first_sift_split_window' => [],
+            'first_sift_split_overdue' => [],
+            'sizing_harvest_ready' => [],
+            'stalled_over_100d' => [],
             'pupa_emergence_ready' => [],
             'pupa_overdue' => [],
             'legacy_beetle_cull_warning' => [],
         ];
 
         foreach ($activeBatches as $batch) {
-            $days = $batch->daysInCurrentStage($today);
+            $stageDays = $batch->daysInCurrentStage($today);
+            $totalDays = $batch->daysSinceEggDate($today);
             $summary = [
                 'batch_number' => $batch->batch_number,
-                'days' => $days,
+                'days' => $totalDays,
+                'stage_days' => $stageDays,
                 'boxes' => $batch->actual_boxes,
             ];
 
-            if ($batch->stage === Batch::STAGE_EGG_MICRO && $days >= $eggToLarvaeDays) {
-                $actions['egg_to_larvae_ready'][] = $summary;
+            if ($batch->stage === Batch::STAGE_EGG_MICRO) {
+                if ($totalDays > $stalledDays) {
+                    $actions['stalled_over_100d'][] = $summary;
+                } elseif ($totalDays > $splitMax) {
+                    $actions['first_sift_split_overdue'][] = $summary;
+                } elseif ($totalDays >= $splitMin) {
+                    $actions['first_sift_split_window'][] = $summary;
+                }
             } elseif ($batch->stage === Batch::STAGE_LARVAE) {
-                if ($days > 0 && ($days % $siftInterval) === 0) {
-                    $actions['larvae_sift_recharge_due'][] = $summary;
-                }
-                if ($days >= $splitMin && $days <= $splitMax) {
-                    $actions['larvae_split_window'][] = $summary;
-                }
-                if ($days >= $harvestMin) {
-                    $actions['larvae_harvest_ready'][] = $summary;
+                if ($totalDays > $stalledDays) {
+                    $actions['stalled_over_100d'][] = $summary;
+                } elseif ($totalDays >= $harvestMin) {
+                    $actions['sizing_harvest_ready'][] = $summary;
                 }
             } elseif ($batch->stage === Batch::STAGE_PUPA) {
-                if ($days >= $pupaOverdueDays) {
+                if ($stageDays >= $pupaOverdueDays) {
                     $actions['pupa_overdue'][] = $summary;
-                } elseif ($days >= $pupaEmergenceDays) {
+                } elseif ($stageDays >= $pupaEmergenceDays) {
                     $actions['pupa_emergence_ready'][] = $summary;
                 }
-            } elseif ($batch->stage === Batch::STAGE_BEETLE && $days >= $beetleCullDays) {
+            } elseif ($batch->stage === Batch::STAGE_BEETLE && $stageDays >= $beetleCullDays) {
                 $actions['legacy_beetle_cull_warning'][] = $summary;
             }
         }
@@ -354,7 +352,6 @@ class BreedingEngineService
 
     private function analyzeFeedAndInventory(array $stageBreakdown, Carbon $today): array
     {
-        // 1. Biological daily feed estimates based on active trays
         $branRates = config('farm.feed_estimates.bran_kg_per_tray_day');
         $carrotRates = config('farm.feed_estimates.carrot_kg_per_tray_day');
         $pulpRates = config('farm.feed_estimates.carrot_pulp_kg_per_tray_day');
@@ -374,7 +371,6 @@ class BreedingEngineService
         $estimatedDailyCarrot = round($estimatedDailyCarrot, 2);
         $estimatedDailyPulp = round($estimatedDailyPulp, 2);
 
-        // 2. Actual average daily bran consumption from last N days reports (if sufficient data)
         $lookbackDays = (int) config('farm.inventory.actual_avg_lookback_days', 14);
         $minActualDays = (int) config('farm.inventory.min_actual_days_for_avg', 3);
         $fromDate = $today->copy()->subDays($lookbackDays - 1)->toDateString();
@@ -393,7 +389,6 @@ class BreedingEngineService
         $activeDailyBranRate = $actualDailyBranAvg ?? $estimatedDailyBran;
         $rateSource = $actualDailyBranAvg !== null ? 'actual' : 'estimated';
 
-        // 3. Logged stock + automatic estimated unlogged bran consumption since baseline
         $loggedBranStock = round(InventoryMovement::currentStockKg(InventoryMovement::ITEM_BRAN), 2);
         $estimatedUnloggedBran = $this->estimateUnloggedBranSinceBaseline($today, $estimatedDailyBran);
         $effectiveBranStock = round(max(0.0, $loggedBranStock - $estimatedUnloggedBran), 2);
@@ -402,12 +397,12 @@ class BreedingEngineService
             ? round($effectiveBranStock / $activeDailyBranRate, 1)
             : null;
 
-        $warningDays = (float) config('farm.inventory.bran_warning_runway_days', 7);
+        $warningDays = (float) config('farm.inventory.bran_warning_runway_days', 10);
         $branAlert = 'ok';
         if ($effectiveBranStock <= 0) {
             $branAlert = 'critical_empty';
         } elseif ($runwayDays !== null && $runwayDays < $warningDays) {
-            $branAlert = 'warning_under_7d';
+            $branAlert = 'warning_under_threshold';
         }
 
         return [
@@ -419,6 +414,7 @@ class BreedingEngineService
             'active_daily_bran_rate_kg' => $activeDailyBranRate,
             'rate_source' => $rateSource,
             'bran_runway_days' => $runwayDays,
+            'bran_warning_days' => $warningDays,
             'bran_alert' => $branAlert,
             'estimated_daily_carrot_kg' => $estimatedDailyCarrot,
             'estimated_daily_carrot_pulp_kg' => $estimatedDailyPulp,
