@@ -27,18 +27,18 @@ class OpenRouterService
         $code = $this->lastError['code'] ?? self::ERR_INVALID_JSON;
 
         return match ($code) {
-            self::ERR_RATE_LIMITED => "⏳ {$respectfulName} عزیز، سرویس هوش مصنوعی در این لحظه با ترافیک بالا و محدودیت موقت (خطای ۴۲۹) روبه‌روست. متن پیام شما ایرادی ندارد؛ لطفاً ۱ دقیقه دیگر مجدداً ارسال بفرمایید 🙏",
-            self::ERR_NETWORK => "🌐 {$respectfulName} عزیز، ارتباط با سرور پردازش هوشمند موقتاً برقرار نشد. لطفاً لحظاتی دیگر مجدداً ارسال بفرمایید 🙏",
+            self::ERR_RATE_LIMITED => "⏳ {$respectfulName} عزیز، سرویس هوش مصنوعی در این لحظه با محدودیت موقت (خطای ۴۲۹) روبه‌روست. لطفاً لحظاتی دیگر مجدداً ارسال بفرمایید 🙏",
+            self::ERR_NETWORK => "🌐 {$respectfulName} عزیز، ارتباط با سرور پردازش هوشمند برقرار نشد. لطفاً لحظاتی دیگر مجدداً ارسال بفرمایید 🙏",
             self::ERR_CONFIG => "⚙️ {$respectfulName} عزیز، تنظیمات کلید سرویس هوشمند در سرور ناقص است. لطفاً به مهرداد عزیز اطلاع دهید.",
-            self::ERR_PROVIDER => "⚠️ {$respectfulName} عزیز، در حال حاضر سرویس‌دهنده هوش مصنوعی خطای موقت برگرداند. لطفاً کمی بعد مجدداً تلاش بفرمایید 🙏",
+            self::ERR_PROVIDER => "⚠️ {$respectfulName} عزیز، در حال حاضر سرویس‌دهنده هوش مصنوعی خطای فنی برگرداند. لطفاً به مهرداد عزیز اطلاع دهید تا لاگ بررسی شود.",
             default => $unclearTextHint,
         };
     }
 
-    public function extractJson(string $systemPrompt, string $userMessage, int $maxTokens = 600): ?array
+    public function extractJson(string $systemPrompt, string $userMessage, int $maxTokens = 2000): ?array
     {
         $this->lastError = null;
-        $raw = $this->chatCompletion($systemPrompt, $userMessage, 0.1, $maxTokens, true);
+        $raw = $this->chatCompletion($systemPrompt, $userMessage, 0.1, max($maxTokens, 2000), true);
 
         if ($raw === null) {
             return null;
@@ -51,6 +51,7 @@ class OpenRouterService
                 'status' => 200,
                 'message' => 'Response could not be decoded as JSON.',
             ];
+            Log::error('AI JSON decode failed', ['raw' => mb_substr($raw, 0, 1000)]);
         }
 
         return $decoded;
@@ -61,31 +62,32 @@ class OpenRouterService
         string $userCaption,
         string $base64Image,
         string $mimeType = 'image/jpeg',
-        int $maxTokens = 700
+        int $maxTokens = 2000
     ): ?array {
         $this->lastError = null;
 
         $apiKey = (string) config('services.openrouter.api_key');
         $baseUrl = rtrim((string) config('services.openrouter.base_url'), '/');
-        $primaryVision = (string) config('services.openrouter.vision_model', 'google/gemma-4-26b-a4b-it:free');
+        $primaryVision = (string) config('services.openrouter.vision_model');
         $visionFallbacks = (array) config('services.openrouter.vision_fallback_models', []);
         $timeout = (int) config('services.openrouter.timeout', 30);
+        $isOpenRouter = $this->isOpenRouterGateway($baseUrl);
         $proxySecret = (string) config('services.telegram-bot-api.proxy_secret', '');
 
-        if ($apiKey === '') {
-            $this->lastError = ['code' => self::ERR_CONFIG, 'status' => 500, 'message' => 'Missing OpenRouter API key.'];
+        if ($apiKey === '' || $primaryVision === '') {
+            $this->lastError = ['code' => self::ERR_CONFIG, 'status' => 500, 'message' => 'Missing AI API key or vision model.'];
+            Log::error('AI Vision config missing', ['base_url' => $baseUrl]);
 
             return null;
         }
 
-        $modelsChain = array_values(array_unique(array_filter(array_merge([$primaryVision], $visionFallbacks))));
-
-        $headers = [
-            'HTTP-Referer' => (string) config('services.openrouter.site_url'),
-            'X-Title' => (string) config('services.openrouter.app_name'),
-        ];
-        if ($proxySecret !== '') {
-            $headers['X-Proxy-Secret'] = $proxySecret;
+        $headers = [];
+        if ($isOpenRouter) {
+            $headers['HTTP-Referer'] = (string) config('services.openrouter.site_url');
+            $headers['X-Title'] = (string) config('services.openrouter.app_name');
+            if ($proxySecret !== '') {
+                $headers['X-Proxy-Secret'] = $proxySecret;
+            }
         }
 
         $userContent = [
@@ -95,31 +97,26 @@ class OpenRouterService
 
         $payload = [
             'model' => $primaryVision,
-            'models' => array_slice($modelsChain, 0, 3),
             'temperature' => 0.1,
-            'max_tokens' => $maxTokens,
+            'max_tokens' => max($maxTokens, 2000),
             'messages' => [
                 ['role' => 'system', 'content' => $systemPrompt],
                 ['role' => 'user', 'content' => $userContent],
             ],
         ];
 
+        if ($isOpenRouter && count($visionFallbacks) > 0) {
+            $modelsParam = array_slice(array_values(array_unique(array_merge([$primaryVision], $visionFallbacks))), 0, 3);
+            if (count($modelsParam) > 1) {
+                $payload['models'] = $modelsParam;
+            }
+        }
+
         try {
             $response = Http::withToken($apiKey)
                 ->withHeaders($headers)
                 ->timeout($timeout)
                 ->post("{$baseUrl}/chat/completions", $payload);
-
-            if (in_array($response->status(), [429, 500, 502, 503, 504], true) && count($modelsChain) > 1) {
-                usleep(900000);
-                $payload['model'] = $modelsChain[1];
-                unset($payload['models']);
-
-                $response = Http::withToken($apiKey)
-                    ->withHeaders($headers)
-                    ->timeout($timeout)
-                    ->post("{$baseUrl}/chat/completions", $payload);
-            }
 
             if (! $response->successful()) {
                 $status = $response->status();
@@ -128,35 +125,39 @@ class OpenRouterService
                     'status' => $status,
                     'message' => $response->body(),
                 ];
-                Log::error('OpenRouter Vision request failed', ['status' => $status, 'body' => $response->body()]);
+                Log::error('AI Vision request failed', ['base_url' => $baseUrl, 'status' => $status, 'body' => mb_substr($response->body(), 0, 1000)]);
 
                 return null;
             }
 
-            $raw = data_get($response->json(), 'choices.0.message.content');
-            if (! is_string($raw)) {
+            $raw = $this->extractMessageContent($response->json());
+            if ($raw === null) {
+                $this->lastError = ['code' => self::ERR_PROVIDER, 'status' => $response->status(), 'message' => 'Empty vision content'];
+                Log::error('AI Vision returned empty content', ['body' => mb_substr($response->body(), 0, 1000)]);
+
                 return null;
             }
 
             $decoded = $this->parseSanitizedJson($raw);
             if ($decoded === null) {
                 $this->lastError = ['code' => self::ERR_INVALID_JSON, 'status' => 200, 'message' => 'Vision response invalid JSON'];
+                Log::error('AI Vision JSON decode failed', ['raw' => mb_substr($raw, 0, 1000)]);
             }
 
             return $decoded;
         } catch (Throwable $e) {
             $this->lastError = ['code' => self::ERR_NETWORK, 'status' => 0, 'message' => $e->getMessage()];
-            Log::error('OpenRouter Vision exception', ['error' => $e->getMessage()]);
+            Log::error('AI Vision exception', ['error' => $e->getMessage()]);
 
             return null;
         }
     }
 
-    public function generateText(string $systemPrompt, string $userPrompt, int $maxTokens = 500): ?string
+    public function generateText(string $systemPrompt, string $userPrompt, int $maxTokens = 2000): ?string
     {
         $this->lastError = null;
 
-        return $this->chatCompletion($systemPrompt, $userPrompt, 0.4, $maxTokens, false);
+        return $this->chatCompletion($systemPrompt, $userPrompt, 0.4, max($maxTokens, 2000), false);
     }
 
     private function chatCompletion(
@@ -168,39 +169,44 @@ class OpenRouterService
     ): ?string {
         $apiKey = (string) config('services.openrouter.api_key');
         $baseUrl = rtrim((string) config('services.openrouter.base_url'), '/');
-        $primaryModel = (string) config('services.openrouter.model', 'google/gemma-4-26b-a4b-it:free');
+        $primaryModel = (string) config('services.openrouter.model');
         $fallbackModels = (array) config('services.openrouter.fallback_models', []);
-        $timeout = (int) config('services.openrouter.timeout', 25);
+        $timeout = (int) config('services.openrouter.timeout', 30);
+        $isOpenRouter = $this->isOpenRouterGateway($baseUrl);
         $proxySecret = (string) config('services.telegram-bot-api.proxy_secret', '');
 
-        if ($apiKey === '') {
-            $this->lastError = ['code' => self::ERR_CONFIG, 'status' => 500, 'message' => 'Missing OpenRouter API key.'];
-            Log::error('OpenRouter API key is not configured.');
+        if ($apiKey === '' || $primaryModel === '') {
+            $this->lastError = ['code' => self::ERR_CONFIG, 'status' => 500, 'message' => 'Missing AI API key or model.'];
+            Log::error('AI API key or model is not configured.');
 
             return null;
         }
 
-        $modelsChain = array_values(array_unique(array_filter(array_merge([$primaryModel], $fallbackModels))));
-        $modelsParam = array_slice($modelsChain, 0, 4);
-
-        $headers = [
-            'HTTP-Referer' => (string) config('services.openrouter.site_url'),
-            'X-Title' => (string) config('services.openrouter.app_name'),
-        ];
-        if ($proxySecret !== '') {
-            $headers['X-Proxy-Secret'] = $proxySecret;
+        $headers = [];
+        if ($isOpenRouter) {
+            $headers['HTTP-Referer'] = (string) config('services.openrouter.site_url');
+            $headers['X-Title'] = (string) config('services.openrouter.app_name');
+            if ($proxySecret !== '') {
+                $headers['X-Proxy-Secret'] = $proxySecret;
+            }
         }
 
         $payload = [
             'model' => $primaryModel,
-            'models' => $modelsParam,
             'temperature' => $temperature,
-            'max_tokens' => $maxTokens,
+            'max_tokens' => max($maxTokens, 2000),
             'messages' => [
                 ['role' => 'system', 'content' => $systemPrompt],
                 ['role' => 'user', 'content' => $userMessage],
             ],
         ];
+
+        if ($isOpenRouter && count($fallbackModels) > 0) {
+            $modelsParam = array_slice(array_values(array_unique(array_filter(array_merge([$primaryModel], $fallbackModels)))), 0, 3);
+            if (count($modelsParam) > 1) {
+                $payload['models'] = $modelsParam;
+            }
+        }
 
         if ($jsonMode) {
             $payload['response_format'] = ['type' => 'json_object'];
@@ -220,7 +226,7 @@ class OpenRouterService
                     ->post("{$baseUrl}/chat/completions", $payload);
             }
 
-            if (in_array($response->status(), [429, 500, 502, 503, 504], true)) {
+            if ($isOpenRouter && in_array($response->status(), [400, 429, 500, 502, 503, 504], true)) {
                 usleep(900000);
                 unset($payload['response_format'], $payload['models']);
                 $payload['model'] = 'openrouter/free';
@@ -239,20 +245,86 @@ class OpenRouterService
                     'message' => $response->body(),
                 ];
 
-                Log::error('OpenRouter request failed', ['status' => $status, 'body' => $response->body()]);
+                Log::error('AI request failed', [
+                    'base_url' => $baseUrl,
+                    'model' => $payload['model'],
+                    'status' => $status,
+                    'body' => mb_substr($response->body(), 0, 1000),
+                ]);
 
                 return null;
             }
 
-            $content = data_get($response->json(), 'choices.0.message.content');
+            $json = $response->json();
+            if (! is_array($json) || isset($json['error'])) {
+                $this->lastError = [
+                    'code' => self::ERR_PROVIDER,
+                    'status' => $response->status(),
+                    'message' => $response->body(),
+                ];
+                Log::error('AI returned invalid or error 200 payload', [
+                    'base_url' => $baseUrl,
+                    'body' => mb_substr($response->body(), 0, 1000),
+                ]);
 
-            return is_string($content) ? trim($content) : null;
+                return null;
+            }
+
+            $content = $this->extractMessageContent($json);
+            if ($content === null) {
+                $this->lastError = [
+                    'code' => self::ERR_PROVIDER,
+                    'status' => $response->status(),
+                    'message' => 'Empty message content in AI response.',
+                ];
+                Log::error('AI returned empty message content', [
+                    'base_url' => $baseUrl,
+                    'model' => $payload['model'],
+                    'body' => mb_substr($response->body(), 0, 1000),
+                ]);
+
+                return null;
+            }
+
+            return $content;
         } catch (Throwable $e) {
             $this->lastError = ['code' => self::ERR_NETWORK, 'status' => 0, 'message' => $e->getMessage()];
-            Log::error('OpenRouter exception', ['error' => $e->getMessage()]);
+            Log::error('AI exception', ['base_url' => $baseUrl, 'error' => $e->getMessage()]);
 
             return null;
         }
+    }
+
+    private function isOpenRouterGateway(string $baseUrl): bool
+    {
+        return str_contains($baseUrl, 'openrouter.ai') || str_contains($baseUrl, '/openrouter');
+    }
+
+    private function extractMessageContent(?array $json): ?string
+    {
+        if (! is_array($json)) {
+            return null;
+        }
+
+        $content = data_get($json, 'choices.0.message.content');
+
+        if (is_string($content) && trim($content) !== '') {
+            return trim($content);
+        }
+
+        if (is_array($content)) {
+            $joined = collect($content)
+                ->map(fn ($part) => is_array($part) ? ($part['text'] ?? '') : (is_string($part) ? $part : ''))
+                ->implode('');
+
+            if (trim($joined) !== '') {
+                return trim($joined);
+            }
+        }
+
+        $altText = data_get($json, 'choices.0.text') ?? data_get($json, 'output_text');
+
+        return is_string($altText) && trim($altText) !== '' ? trim($altText) : null;
     }
 
     public function parseSanitizedJson(string $raw): ?array
@@ -272,11 +344,9 @@ class OpenRouterService
                     $decoded = json_decode($matches[0], true, 512, JSON_THROW_ON_ERROR);
 
                     return is_array($decoded) ? $decoded : null;
-                } catch (JsonException $e) {
-                    Log::warning('OpenRouter JSON decode failed after regex fallback', ['raw' => $raw, 'error' => $e->getMessage()]);
+                } catch (JsonException) {
+                    return null;
                 }
-            } else {
-                Log::warning('OpenRouter response did not contain valid JSON', ['raw' => $raw]);
             }
         }
 

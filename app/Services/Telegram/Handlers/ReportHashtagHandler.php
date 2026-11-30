@@ -55,7 +55,7 @@ Rules:
 - frass_kg: kg of harvested frass/manure (کود/فراس/الک), default 0
 - temperature: room temperature in Celsius (دما), else null
 - humidity: relative humidity percentage (رطوبت), else null
-- work_hours: total work hours mentioned (ساعت کار مثل ۳ ساعت + ۲ ساعت = 5), else null
+- work_hours: total work hours mentioned (either explicit like "۳ ساعت + ۲ ساعت = 5", OR a time range like "از ساعت ۱۲ تا ۲۳" -> 23 - 12 = 11), else null
 - mortality_status: one of "normal", "low", "elevated", "critical" (based on تلفات/مرگ‌ومیر), default "normal"
 - notes: short clean Persian summary of observations/activities (e.g. آماده سازی غذا، مشمبا، تخم‌گیری و...), else null
 
