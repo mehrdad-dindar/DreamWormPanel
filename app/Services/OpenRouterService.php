@@ -29,7 +29,7 @@ class OpenRouterService
         return match ($code) {
             self::ERR_RATE_LIMITED => "⏳ {$respectfulName} عزیز، سرویس هوش مصنوعی در این لحظه با ترافیک بالا و محدودیت موقت (خطای ۴۲۹) روبه‌روست. متن پیام شما ایرادی ندارد؛ لطفاً ۱ دقیقه دیگر مجدداً ارسال بفرمایید 🙏",
             self::ERR_NETWORK => "🌐 {$respectfulName} عزیز، ارتباط با سرور پردازش هوشمند موقتاً برقرار نشد. لطفاً لحظاتی دیگر مجدداً ارسال بفرمایید 🙏",
-            self::ERR_CONFIG => "⚙️ {$respectfulName} عزیز، تنظیمات کلید سرویس هوشمند در سرور ناقص است. لطفاً به مهرداد اطلاع دهید.",
+            self::ERR_CONFIG => "⚙️ {$respectfulName} عزیز، تنظیمات کلید سرویس هوشمند در سرور ناقص است. لطفاً به مهرداد عزیز اطلاع دهید.",
             self::ERR_PROVIDER => "⚠️ {$respectfulName} عزیز، در حال حاضر سرویس‌دهنده هوش مصنوعی خطای موقت برگرداند. لطفاً کمی بعد مجدداً تلاش بفرمایید 🙏",
             default => $unclearTextHint,
         };
@@ -54,6 +54,102 @@ class OpenRouterService
         }
 
         return $decoded;
+    }
+
+    public function extractJsonFromImage(
+        string $systemPrompt,
+        string $userCaption,
+        string $base64Image,
+        string $mimeType = 'image/jpeg',
+        int $maxTokens = 700
+    ): ?array {
+        $this->lastError = null;
+
+        $apiKey = (string) config('services.openrouter.api_key');
+        $baseUrl = rtrim((string) config('services.openrouter.base_url'), '/');
+        $primaryVision = (string) config('services.openrouter.vision_model', 'google/gemma-4-26b-a4b-it:free');
+        $visionFallbacks = (array) config('services.openrouter.vision_fallback_models', []);
+        $timeout = (int) config('services.openrouter.timeout', 30);
+        $proxySecret = (string) config('services.telegram-bot-api.proxy_secret', '');
+
+        if ($apiKey === '') {
+            $this->lastError = ['code' => self::ERR_CONFIG, 'status' => 500, 'message' => 'Missing OpenRouter API key.'];
+
+            return null;
+        }
+
+        $modelsChain = array_values(array_unique(array_filter(array_merge([$primaryVision], $visionFallbacks))));
+
+        $headers = [
+            'HTTP-Referer' => (string) config('services.openrouter.site_url'),
+            'X-Title' => (string) config('services.openrouter.app_name'),
+        ];
+        if ($proxySecret !== '') {
+            $headers['X-Proxy-Secret'] = $proxySecret;
+        }
+
+        $userContent = [
+            ['type' => 'text', 'text' => $userCaption !== '' ? $userCaption : 'اطلاعات مالی این رسید/فاکتور را استخراج کن.'],
+            ['type' => 'image_url', 'image_url' => ['url' => "data:{$mimeType};base64,{$base64Image}"]],
+        ];
+
+        $payload = [
+            'model' => $primaryVision,
+            'models' => array_slice($modelsChain, 0, 3),
+            'temperature' => 0.1,
+            'max_tokens' => $maxTokens,
+            'messages' => [
+                ['role' => 'system', 'content' => $systemPrompt],
+                ['role' => 'user', 'content' => $userContent],
+            ],
+        ];
+
+        try {
+            $response = Http::withToken($apiKey)
+                ->withHeaders($headers)
+                ->timeout($timeout)
+                ->post("{$baseUrl}/chat/completions", $payload);
+
+            if (in_array($response->status(), [429, 500, 502, 503, 504], true) && count($modelsChain) > 1) {
+                usleep(900000);
+                $payload['model'] = $modelsChain[1];
+                unset($payload['models']);
+
+                $response = Http::withToken($apiKey)
+                    ->withHeaders($headers)
+                    ->timeout($timeout)
+                    ->post("{$baseUrl}/chat/completions", $payload);
+            }
+
+            if (! $response->successful()) {
+                $status = $response->status();
+                $this->lastError = [
+                    'code' => $status === 429 ? self::ERR_RATE_LIMITED : self::ERR_PROVIDER,
+                    'status' => $status,
+                    'message' => $response->body(),
+                ];
+                Log::error('OpenRouter Vision request failed', ['status' => $status, 'body' => $response->body()]);
+
+                return null;
+            }
+
+            $raw = data_get($response->json(), 'choices.0.message.content');
+            if (! is_string($raw)) {
+                return null;
+            }
+
+            $decoded = $this->parseSanitizedJson($raw);
+            if ($decoded === null) {
+                $this->lastError = ['code' => self::ERR_INVALID_JSON, 'status' => 200, 'message' => 'Vision response invalid JSON'];
+            }
+
+            return $decoded;
+        } catch (Throwable $e) {
+            $this->lastError = ['code' => self::ERR_NETWORK, 'status' => 0, 'message' => $e->getMessage()];
+            Log::error('OpenRouter Vision exception', ['error' => $e->getMessage()]);
+
+            return null;
+        }
     }
 
     public function generateText(string $systemPrompt, string $userPrompt, int $maxTokens = 500): ?string
@@ -85,7 +181,6 @@ class OpenRouterService
         }
 
         $modelsChain = array_values(array_unique(array_filter(array_merge([$primaryModel], $fallbackModels))));
-        // OpenRouter `models` fallback array accepts up to 3 fallback models cleanly
         $modelsParam = array_slice($modelsChain, 0, 4);
 
         $headers = [
@@ -117,7 +212,6 @@ class OpenRouterService
                 ->timeout($timeout)
                 ->post("{$baseUrl}/chat/completions", $payload);
 
-            // Some free models reject response_format=json_object with 400
             if ($jsonMode && $response->status() === 400) {
                 unset($payload['response_format']);
                 $response = Http::withToken($apiKey)
@@ -126,9 +220,8 @@ class OpenRouterService
                     ->post("{$baseUrl}/chat/completions", $payload);
             }
 
-            // Second-chance direct retry on openrouter/free if 429 or 5xx occurred
             if (in_array($response->status(), [429, 500, 502, 503, 504], true)) {
-                usleep(900000); // 0.9s brief backoff
+                usleep(900000);
                 unset($payload['response_format'], $payload['models']);
                 $payload['model'] = 'openrouter/free';
 
@@ -146,10 +239,7 @@ class OpenRouterService
                     'message' => $response->body(),
                 ];
 
-                Log::error('OpenRouter request failed', [
-                    'status' => $status,
-                    'body' => $response->body(),
-                ]);
+                Log::error('OpenRouter request failed', ['status' => $status, 'body' => $response->body()]);
 
                 return null;
             }
@@ -158,12 +248,7 @@ class OpenRouterService
 
             return is_string($content) ? trim($content) : null;
         } catch (Throwable $e) {
-            $this->lastError = [
-                'code' => self::ERR_NETWORK,
-                'status' => 0,
-                'message' => $e->getMessage(),
-            ];
-
+            $this->lastError = ['code' => self::ERR_NETWORK, 'status' => 0, 'message' => $e->getMessage()];
             Log::error('OpenRouter exception', ['error' => $e->getMessage()]);
 
             return null;
@@ -188,10 +273,7 @@ class OpenRouterService
 
                     return is_array($decoded) ? $decoded : null;
                 } catch (JsonException $e) {
-                    Log::warning('OpenRouter JSON decode failed after regex fallback', [
-                        'raw' => $raw,
-                        'error' => $e->getMessage(),
-                    ]);
+                    Log::warning('OpenRouter JSON decode failed after regex fallback', ['raw' => $raw, 'error' => $e->getMessage()]);
                 }
             } else {
                 Log::warning('OpenRouter response did not contain valid JSON', ['raw' => $raw]);

@@ -14,6 +14,11 @@ Schedule::command('farm:morning-brief')
     ->timezone('Asia/Tehran')
     ->withoutOverlapping();
 
+Schedule::command('farm:crm-follow-up')
+    ->dailyAt('11:00')
+    ->timezone('Asia/Tehran')
+    ->withoutOverlapping();
+
 Schedule::command('farm:shift-evening-reminder')
     ->dailyAt('21:00')
     ->timezone('Asia/Tehran')
@@ -30,7 +35,7 @@ Schedule::command('farm:weekly-investor-report')
     ->timezone('Asia/Tehran')
     ->withoutOverlapping();
 
-// Customer Follow-Up SMS
+// Customer Follow-Up SMS (15 days after purchase)
 Schedule::command('dreamworm:send-follow-up-sms')
     ->dailyAt('10:00')
     ->timezone('Asia/Tehran');

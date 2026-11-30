@@ -56,6 +56,11 @@ return [
             'trim',
             explode(',', (string) env('OPENROUTER_FALLBACK_MODELS', 'google/gemma-4-31b-it:free,particle-ai/particle-1:free,nvidia/nemotron-3.5-super-vl:free,nvidia/nemotron-3-ultra-550b-a55b:free,openrouter/free'))
         ))),
+        'vision_model' => env('OPENROUTER_VISION_MODEL', 'google/gemma-4-26b-a4b-it:free'),
+        'vision_fallback_models' => array_values(array_filter(array_map(
+            'trim',
+            explode(',', (string) env('OPENROUTER_VISION_FALLBACK_MODELS', 'google/gemma-4-31b-it:free'))
+        ))),
         'timeout' => (int) env('OPENROUTER_TIMEOUT', 25),
         'site_url' => env('APP_URL', 'https://dreamworm.ir'),
         'app_name' => env('APP_NAME', 'DreamWorm ERP'),

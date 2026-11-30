@@ -74,6 +74,78 @@ class TelegramBotService
         }
     }
 
+    public function answerCallbackQuery(string $callbackQueryId, ?string $text = null, bool $showAlert = false): array
+    {
+        $token = (string) config('services.telegram-bot-api.token');
+        $baseUrl = rtrim((string) config('services.telegram-bot-api.base_url', 'https://api.telegram.org'), '/');
+        $proxySecret = (string) config('services.telegram-bot-api.proxy_secret', '');
+
+        if ($token === '' || $callbackQueryId === '') {
+            return ['ok' => false];
+        }
+
+        $payload = [
+            'callback_query_id' => $callbackQueryId,
+            'show_alert' => $showAlert,
+        ];
+        if ($text !== null) {
+            $payload['text'] = mb_substr($text, 0, 200);
+        }
+
+        try {
+            $client = Http::timeout(10);
+            if ($proxySecret !== '') {
+                $client = $client->withHeaders(['X-Proxy-Secret' => $proxySecret]);
+            }
+
+            $response = $client->post("{$baseUrl}/bot{$token}/answerCallbackQuery", $payload);
+
+            return $response->json() ?? ['ok' => false];
+        } catch (Throwable $e) {
+            Log::warning('Telegram answerCallbackQuery failed', ['error' => $e->getMessage()]);
+
+            return ['ok' => false];
+        }
+    }
+
+    public function downloadFile(string $fileId): ?string
+    {
+        $token = (string) config('services.telegram-bot-api.token');
+        $baseUrl = rtrim((string) config('services.telegram-bot-api.base_url', 'https://api.telegram.org'), '/');
+        $proxySecret = (string) config('services.telegram-bot-api.proxy_secret', '');
+
+        if ($token === '' || $fileId === '') {
+            return null;
+        }
+
+        try {
+            $client = Http::timeout(15);
+            if ($proxySecret !== '') {
+                $client = $client->withHeaders(['X-Proxy-Secret' => $proxySecret]);
+            }
+
+            $info = $client->get("{$baseUrl}/bot{$token}/getFile", ['file_id' => $fileId]);
+            $filePath = data_get($info->json(), 'result.file_path');
+
+            if (! is_string($filePath) || $filePath === '') {
+                return null;
+            }
+
+            $fileClient = Http::timeout(25);
+            if ($proxySecret !== '') {
+                $fileClient = $fileClient->withHeaders(['X-Proxy-Secret' => $proxySecret]);
+            }
+
+            $download = $fileClient->get("{$baseUrl}/file/bot{$token}/{$filePath}");
+
+            return $download->successful() ? $download->body() : null;
+        } catch (Throwable $e) {
+            Log::error('Telegram downloadFile exception', ['error' => $e->getMessage()]);
+
+            return null;
+        }
+    }
+
     public function sendTeamMessage(string $text, ?array $replyMarkup = null): array
     {
         $chatId = (string) config('services.telegram-bot-api.team_chat_id');

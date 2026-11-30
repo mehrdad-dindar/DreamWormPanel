@@ -65,6 +65,58 @@ class BaleBotService
         }
     }
 
+    public function answerCallbackQuery(string $callbackQueryId, ?string $text = null, bool $showAlert = false): array
+    {
+        if (! $this->isEnabled() || $callbackQueryId === '') {
+            return ['ok' => false];
+        }
+
+        $token = (string) config('services.bale.token');
+        $payload = [
+            'callback_query_id' => $callbackQueryId,
+            'show_alert' => $showAlert,
+        ];
+        if ($text !== null) {
+            $payload['text'] = mb_substr($text, 0, 200);
+        }
+
+        try {
+            $response = Http::timeout(10)->post("https://tapi.bale.ai/bot{$token}/answerCallbackQuery", $payload);
+
+            return $response->json() ?? ['ok' => false];
+        } catch (Throwable $e) {
+            Log::warning('Bale answerCallbackQuery failed', ['error' => $e->getMessage()]);
+
+            return ['ok' => false];
+        }
+    }
+
+    public function downloadFile(string $fileId): ?string
+    {
+        if (! $this->isEnabled() || $fileId === '') {
+            return null;
+        }
+
+        $token = (string) config('services.bale.token');
+
+        try {
+            $info = Http::timeout(15)->get("https://tapi.bale.ai/bot{$token}/getFile", ['file_id' => $fileId]);
+            $filePath = data_get($info->json(), 'result.file_path');
+
+            if (! is_string($filePath) || $filePath === '') {
+                return null;
+            }
+
+            $download = Http::timeout(25)->get("https://tapi.bale.ai/file/bot{$token}/{$filePath}");
+
+            return $download->successful() ? $download->body() : null;
+        } catch (Throwable $e) {
+            Log::error('Bale downloadFile exception', ['error' => $e->getMessage()]);
+
+            return null;
+        }
+    }
+
     public function sendTeamMessage(string $htmlText, ?array $replyMarkup = null): array
     {
         $chatId = (string) config('services.bale.team_chat_id');

@@ -119,7 +119,18 @@ PROMPT;
             "<i>برای ثبت انجام، کافیست پیام دهید:</i> <code>#انجام {$code}</code>",
         ]);
 
-        $this->messenger->replyAndMirror($platform, $chatId, $messageId, $reply);
+        $replyMarkup = [
+            'inline_keyboard' => [
+                [
+                    [
+                        'text' => "✅ ثبت انجام {$code}",
+                        'callback_data' => "task:done:{$code}",
+                    ],
+                ],
+            ],
+        ];
+
+        $this->messenger->replyAndMirror($platform, $chatId, $messageId, $reply, true, $replyMarkup);
 
         $this->memory->rememberTurn($platform, $externalUserId, $user, '#وظیفه', $text, strip_tags($reply));
     }

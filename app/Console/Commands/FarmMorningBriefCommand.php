@@ -30,7 +30,20 @@ class FarmMorningBriefCommand extends Command
             return self::SUCCESS;
         }
 
-        $messenger->broadcastToTeam($message);
+        $replyMarkup = [
+            'inline_keyboard' => [
+                [
+                    ['text' => '📦 موجودی و توری‌ها', 'callback_data' => 'farm:status'],
+                    ['text' => '📋 کارهای باز من', 'callback_data' => 'farm:my_tasks'],
+                ],
+                [
+                    ['text' => '🌡 اقلیم ۳ روزه', 'callback_data' => 'farm:climate'],
+                    ['text' => '🦋 نیاز شفیره‌گیری', 'callback_data' => 'farm:pupation'],
+                ],
+            ],
+        ];
+
+        $messenger->broadcastToTeam($message, $replyMarkup);
         $this->info("Morning briefing sent successfully for {$data['jalali_date']}.");
 
         return self::SUCCESS;
