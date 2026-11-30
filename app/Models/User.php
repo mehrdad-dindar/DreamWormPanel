@@ -153,6 +153,11 @@ class User extends Authenticatable implements FilamentUser, HasMedia, HasAvatar
         return $this->hasOne(Address::class);
     }
 
+    public function orders(): HasMany
+    {
+        return $this->hasMany(Order::class, 'customer_id');
+    }
+
     public function transactions(): HasMany
     {
         return $this->hasMany(Transaction::class);

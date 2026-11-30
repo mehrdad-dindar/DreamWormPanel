@@ -8,7 +8,7 @@ use Illuminate\Support\Facades\Http;
 class SetTelegramWebhook extends Command
 {
     protected $signature = 'telegram:set-webhook
-                            {--url= : Override full webhook URL (defaults to Worker /webhook if proxy configured, else APP_URL/api/v1/telegram/webhook)}
+                            {--url= : Override full webhook URL}
                             {--drop-pending : Drop all pending updates}
                             {--info : Show current Telegram webhook info without changing it}';
 
@@ -27,14 +27,14 @@ class SetTelegramWebhook extends Command
             return self::FAILURE;
         }
 
-        $client = Http::timeout(15);
+        $client = Http::timeout(25);
         if ($proxySecret !== '') {
             $client = $client->withHeaders(['X-Proxy-Secret' => $proxySecret]);
         }
 
         if ($this->option('info')) {
             $info = $client->get("{$baseUrl}/bot{$token}/getWebhookInfo");
-            $this->line(json_encode($info->json(), JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+            $this->printResponse($info);
 
             return $info->successful() ? self::SUCCESS : self::FAILURE;
         }
@@ -58,7 +58,7 @@ class SetTelegramWebhook extends Command
             'drop_pending_updates' => (bool) $this->option('drop-pending'),
         ]);
 
-        $this->line(json_encode($response->json(), JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+        $this->printResponse($response);
 
         if ($response->successful() && data_get($response->json(), 'ok') === true) {
             $this->info("Webhook registered successfully: {$webhookUrl}");
@@ -69,5 +69,18 @@ class SetTelegramWebhook extends Command
         $this->error('Failed to register Telegram webhook.');
 
         return self::FAILURE;
+    }
+
+    private function printResponse(\Illuminate\Http\Client\Response $response): void
+    {
+        $json = $response->json();
+        if (is_array($json)) {
+            $this->line(json_encode($json, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+
+            return;
+        }
+
+        $this->warn("HTTP Status: {$response->status()}");
+        $this->line($response->body() !== '' ? $response->body() : '(empty body)');
     }
 }
