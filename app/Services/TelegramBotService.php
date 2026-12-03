@@ -48,7 +48,6 @@ class TelegramBotService
 
         try {
             $client = Http::timeout(15)->retry(2, 500);
-
             if ($proxySecret !== '') {
                 $client = $client->withHeaders(['X-Proxy-Secret' => $proxySecret]);
             }
@@ -67,6 +66,68 @@ class TelegramBotService
         } catch (Throwable $e) {
             Log::error('Telegram sendMessage exception', [
                 'chat_id' => $chatId,
+                'error' => $e->getMessage(),
+            ]);
+
+            return ['ok' => false, 'description' => $e->getMessage()];
+        }
+    }
+
+    public function editMessageText(
+        int|string $chatId,
+        int $messageId,
+        string $text,
+        string $parseMode = 'HTML',
+        ?array $replyMarkup = null
+    ): array {
+        $token = (string) config('services.telegram-bot-api.token');
+        $baseUrl = rtrim((string) config('services.telegram-bot-api.base_url', 'https://api.telegram.org'), '/');
+        $proxySecret = (string) config('services.telegram-bot-api.proxy_secret', '');
+
+        if ($token === '' || empty($chatId) || $messageId <= 0) {
+            return ['ok' => false, 'description' => 'Invalid edit parameters'];
+        }
+
+        $payload = [
+            'chat_id' => $chatId,
+            'message_id' => $messageId,
+            'text' => self::resolveMentions($text),
+            'parse_mode' => $parseMode,
+            'disable_web_page_preview' => true,
+        ];
+
+        if ($replyMarkup !== null) {
+            $payload['reply_markup'] = $replyMarkup;
+        }
+
+        try {
+            $client = Http::timeout(15)->retry(1, 400);
+            if ($proxySecret !== '') {
+                $client = $client->withHeaders(['X-Proxy-Secret' => $proxySecret]);
+            }
+
+            $response = $client->post("{$baseUrl}/bot{$token}/editMessageText", $payload);
+            $json = $response->json() ?? ['ok' => false, 'error_code' => $response->status()];
+
+            if (! $response->successful()) {
+                $desc = (string) ($json['description'] ?? '');
+                if (str_contains($desc, 'message is not modified')) {
+                    return ['ok' => true, 'not_modified' => true];
+                }
+
+                Log::warning('Telegram editMessageText failed', [
+                    'chat_id' => $chatId,
+                    'message_id' => $messageId,
+                    'status' => $response->status(),
+                    'body' => $response->body(),
+                ]);
+            }
+
+            return $json;
+        } catch (Throwable $e) {
+            Log::warning('Telegram editMessageText exception', [
+                'chat_id' => $chatId,
+                'message_id' => $messageId,
                 'error' => $e->getMessage(),
             ]);
 

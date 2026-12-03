@@ -31,6 +31,7 @@ class FarmShiftEveningReminderCommand extends Command
         $forecast = $engine->analyze($tomorrow);
         $bf = $forecast['breeder_fleet'];
         $fi = $forecast['feed_and_inventory'];
+        $wf = $forecast['wet_feed'];
 
         foreach ($shifts as $shift) {
             $user = $shift->user;
@@ -51,6 +52,9 @@ class FarmShiftEveningReminderCommand extends Command
                 . ' (' . JalaliHelper::toPersianDigits($shift->planned_hours) . ' ساعت)',
             ];
 
+            if ($wf['is_due']) {
+                $lines[] = '🥕 <b>خوراک‌دهی تر فردا:</b> ' . TelegramBotService::escape($wf['message']);
+            }
             if ($bf['due_harvest_count'] > 0) {
                 $lines[] = "🥚 <b>تخم‌گیری فردا:</b> توری‌های {$bf['formatted_due_trays']}";
             }

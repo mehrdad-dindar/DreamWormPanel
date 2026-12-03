@@ -2,6 +2,7 @@
 
 namespace App\Services\Telegram;
 
+use App\Models\TelegramUpdate;
 use App\Models\User;
 use App\Services\MessengerService;
 use App\Services\Telegram\Handlers\AlexConversationHandler;
@@ -26,12 +27,15 @@ class TelegramCommandRouter
         private readonly MessengerService $messenger,
     ) {}
 
-    public function dispatch(string $platform, string $hashtag, array $payload): void
+    /**
+     * Returns 'completed', 'retry', or 'failed'.
+     */
+    public function dispatch(string $platform, string $hashtag, array $payload, ?TelegramUpdate $updateRecord = null): string
     {
         if ($hashtag === '#callback' && isset($payload['callback_query'])) {
             $this->callbackHandler->handle($platform, $payload['callback_query']);
 
-            return;
+            return 'completed';
         }
 
         $message = $payload['message'] ?? [];
@@ -46,7 +50,7 @@ class TelegramCommandRouter
         $imageFileId = $this->extractImageFileId($message);
 
         if ($chatId === 0 || $messageId === 0 || $externalUserId === 0) {
-            return;
+            return 'completed';
         }
 
         $user = User::findByMessengerId($platform, $externalUserId);
@@ -62,18 +66,51 @@ class TelegramCommandRouter
                 $messageId
             );
 
-            return;
+            return 'failed';
         }
 
-        match ($hashtag) {
-            '#start' => $this->alexHandler->handleStart($user, $platform, $chatId, $messageId),
-            '#الکس' => $this->alexHandler->handleConversation($user, $platform, $externalUserId, $text, $chatId, $messageId, is_string($repliedText) ? $repliedText : null),
-            '#گزارش' => $this->reportHandler->handle($user, $platform, $externalUserId, $text, $chatId, $messageId),
-            '#مالی' => $this->financeHandler->handle($user, $platform, $externalUserId, $text, $chatId, $messageId, $imageFileId),
-            '#وظیفه' => $this->taskHandler->handle($user, $platform, $externalUserId, $text, $chatId, $messageId),
-            '#انجام' => $this->taskCompleteHandler->handle($user, $platform, $text, $chatId, $messageId),
-            '#بچ' => $this->batchHandler->handle($user, $platform, $externalUserId, $text, $chatId, $messageId),
-            default => null,
+        // Send immediate temporary placeholder before calling AI (first attempt only)
+        if ($updateRecord !== null && $updateRecord->bot_reply_message_id === null && $this->shouldSendPlaceholder($user, $hashtag)) {
+            $sent = $this->messenger->sendToPlatform(
+                $platform,
+                $chatId,
+                '⏳ پیام شما دریافت و ثبت اولیه شد؛ الکس در حال پردازش هوشمند است...',
+                $messageId
+            );
+
+            $sentId = MessengerService::extractSentMessageId($sent);
+            if ($sentId !== null) {
+                $updateRecord->update(['bot_reply_message_id' => $sentId]);
+            }
+        }
+
+        return match ($hashtag) {
+            '#start' => $this->runAndComplete(fn () => $this->alexHandler->handleStart($user, $platform, $chatId, $messageId)),
+            '#الکس' => $this->runAndComplete(fn () => $this->alexHandler->handleConversation($user, $platform, $externalUserId, $text, $chatId, $messageId, is_string($repliedText) ? $repliedText : null)),
+            '#انجام' => $this->runAndComplete(fn () => $this->taskCompleteHandler->handle($user, $platform, $text, $chatId, $messageId)),
+            '#گزارش' => $this->reportHandler->handle($user, $platform, $externalUserId, $text, $chatId, $messageId, $updateRecord),
+            '#مالی' => $this->financeHandler->handle($user, $platform, $externalUserId, $text, $chatId, $messageId, $imageFileId, $updateRecord),
+            '#وظیفه' => $this->taskHandler->handle($user, $platform, $externalUserId, $text, $chatId, $messageId, $updateRecord),
+            '#بچ' => $this->batchHandler->handle($user, $platform, $externalUserId, $text, $chatId, $messageId, $updateRecord),
+            default => 'completed',
+        };
+    }
+
+    private function runAndComplete(callable $callback): string
+    {
+        $callback();
+
+        return 'completed';
+    }
+
+    private function shouldSendPlaceholder(User $user, string $hashtag): bool
+    {
+        return match ($hashtag) {
+            '#گزارش' => $user->isFarmMember(),
+            '#مالی' => $user->canRecordFinance(),
+            '#وظیفه' => $user->canAssignTasks(),
+            '#بچ' => $user->canManageBatches(),
+            default => false,
         };
     }
 

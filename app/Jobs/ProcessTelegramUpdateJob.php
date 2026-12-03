@@ -18,15 +18,21 @@ class ProcessTelegramUpdateJob implements ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
-    public int $tries = 3;
-    public array $backoff = [10, 30, 60];
+    public int $tries = 1;
+
+    private const RETRY_DELAYS_MINUTES = [
+        1 => 2,
+        2 => 5,
+        3 => 10,
+        4 => 20,
+    ];
 
     public function __construct(
         public int $telegramUpdateId,
         public array $payload,
     ) {}
 
-    public function handle(TelegramCommandRouter $router): void
+    public function handle(TelegramCommandRouter $router, MessengerService $messenger): void
     {
         $updateRecord = TelegramUpdate::find($this->telegramUpdateId);
 
@@ -34,48 +40,119 @@ class ProcessTelegramUpdateJob implements ShouldQueue
             return;
         }
 
-        $updateRecord->update(['status' => TelegramUpdate::STATUS_PROCESSING]);
+        // Persist raw payload so scheduled auto-retries can replay the exact update safely
+        $updateRecord->update([
+            'status' => TelegramUpdate::STATUS_PROCESSING,
+            'payload' => $updateRecord->payload ?: json_encode($this->payload, JSON_UNESCAPED_UNICODE),
+        ]);
+
+        $platform = (string) ($updateRecord->platform ?: MessengerService::PLATFORM_TELEGRAM);
 
         try {
-            $router->dispatch(
-                platform: (string) ($updateRecord->platform ?: MessengerService::PLATFORM_TELEGRAM),
+            $result = $router->dispatch(
+                platform: $platform,
                 hashtag: (string) $updateRecord->hashtag,
-                payload: $this->payload
+                payload: $this->payload,
+                updateRecord: $updateRecord
             );
 
+            if ($result === 'retry') {
+                $this->scheduleRetry($updateRecord, $platform, $messenger);
+
+                return;
+            }
+
             $updateRecord->update([
-                'status' => TelegramUpdate::STATUS_PROCESSED,
-                'processed_at' => JalaliHelper::now(),
+                'status' => $result === 'failed' ? TelegramUpdate::STATUS_FAILED : TelegramUpdate::STATUS_PROCESSED,
+                'processed_at' => $result === 'completed' ? JalaliHelper::now() : null,
+                'next_retry_at' => null,
             ]);
         } catch (Throwable $e) {
             $updateRecord->update([
                 'status' => TelegramUpdate::STATUS_FAILED,
                 'error_message' => mb_substr($e->getMessage(), 0, 1000),
+                'next_retry_at' => null,
             ]);
 
             Log::error('ProcessTelegramUpdateJob failed', [
                 'telegram_update_id' => $this->telegramUpdateId,
-                'platform' => $updateRecord->platform,
+                'platform' => $platform,
                 'error' => $e->getMessage(),
             ]);
 
-            throw $e;
+            $this->notifyFatalFailure($updateRecord, $platform, $messenger);
         }
     }
 
-    public function failed(Throwable $exception): void
+    private function scheduleRetry(TelegramUpdate $updateRecord, string $platform, MessengerService $messenger): void
     {
-        $updateRecord = TelegramUpdate::find($this->telegramUpdateId);
-        $platform = (string) ($updateRecord?->platform ?: MessengerService::PLATFORM_TELEGRAM);
-        $chatId = data_get($this->payload, 'message.chat.id');
-        $messageId = data_get($this->payload, 'message.message_id');
+        $nextAttempt = (int) $updateRecord->retry_count + 1;
+        $chatId = (int) ($updateRecord->chat_id ?: data_get($this->payload, 'message.chat.id', 0));
+        $messageId = $updateRecord->message_id ? (int) $updateRecord->message_id : null;
 
-        if ($chatId) {
-            app(MessengerService::class)->sendToPlatform(
+        if (isset(self::RETRY_DELAYS_MINUTES[$nextAttempt])) {
+            $delayMinutes = self::RETRY_DELAYS_MINUTES[$nextAttempt];
+
+            $updateRecord->update([
+                'status' => 'retry_scheduled',
+                'retry_count' => $nextAttempt,
+                'next_retry_at' => now()->addMinutes($delayMinutes),
+            ]);
+
+            if ($chatId !== 0) {
+                $waitText = "⏳ پیام شما با موفقیت در پنل ثبت اولیه شد.\n"
+                    . 'سرویس هوش مصنوعی موقتاً شلوغ است؛ الکس تا <b>' . JalaliHelper::toPersianDigits($delayMinutes)
+                    . ' دقیقه دیگر</b> به‌صورت خودکار پردازش را تکمیل و همین پیام را بروزرسانی می‌کند 🙏 (تلاش '
+                    . JalaliHelper::toPersianDigits($nextAttempt) . ' از ۴)';
+
+                $messenger->editOrReplyAndMirror(
+                    $platform,
+                    $chatId,
+                    $messageId,
+                    $updateRecord->bot_reply_message_id,
+                    $waitText,
+                    false
+                );
+            }
+
+            return;
+        }
+
+        // All automatic retries exhausted
+        $updateRecord->update([
+            'status' => TelegramUpdate::STATUS_FAILED,
+            'next_retry_at' => null,
+            'error_message' => 'Max AI retries exhausted',
+        ]);
+
+        if ($chatId !== 0) {
+            $exhaustedText = "⚠️ متن پیام شما با موفقیت به‌صورت پیش‌نویس در پنل ذخیره شد، اما با وجود ۴ بار تلاش مجدد، سرویس هوش مصنوعی همچنان پاسخ نداد.\n"
+                . 'لطفاً پس از پایداری سرویس، در پنل ادمین تکمیل شود یا مجدداً ارسال بفرمایید 🙏';
+
+            $messenger->editOrReplyAndMirror(
                 $platform,
-                (int) $chatId,
-                '⚠️ در پردازش پیام شما خطای موقتی رخ داد. لطفاً لحظاتی دیگر مجدداً تلاش بفرمایید.',
-                $messageId ? (int) $messageId : null
+                $chatId,
+                $messageId,
+                $updateRecord->bot_reply_message_id,
+                $exhaustedText,
+                false
+            );
+        }
+    }
+
+    private function notifyFatalFailure(TelegramUpdate $updateRecord, string $platform, MessengerService $messenger): void
+    {
+        $chatId = (int) ($updateRecord->chat_id ?: data_get($this->payload, 'message.chat.id', 0));
+        $messageId = $updateRecord->message_id ? (int) $updateRecord->message_id : null;
+
+        if ($chatId !== 0) {
+            $messenger->editOrReplyAndMirror(
+                $platform,
+                $chatId,
+                $messageId,
+                $updateRecord->bot_reply_message_id,
+                '⚠️ در پردازش پیام خطای غیرمنتظره‌ای رخ داد. متن پیام شما در لاگ و پنل ثبت شده است.',
+                false
             );
         }
     }

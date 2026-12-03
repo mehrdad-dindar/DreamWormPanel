@@ -26,6 +26,7 @@ class BreedingEngineService
         $pupationPipeline = $this->analyzePupationPipeline($activeBatches, $allTrays, $today);
         $batchActions = $this->analyzeBatchActions($activeBatches, $today);
         $climate = $this->analyzeClimate($today);
+        $wetFeed = $this->analyzeWetFeedStatus($today);
         $feedAndInventory = $this->analyzeFeedAndInventory($capacity['breakdown'], $today);
         $tasks = $this->analyzeTasks($today);
         $shifts = $this->analyzeShifts($today);
@@ -40,8 +41,73 @@ class BreedingEngineService
             'pupation_pipeline' => $pupationPipeline,
             'batch_actions' => $batchActions,
             'climate' => $climate,
+            'wet_feed' => $wetFeed,
             'feed_and_inventory' => $feedAndInventory,
             'tasks' => $tasks,
+        ];
+    }
+
+    private function analyzeWetFeedStatus(Carbon $today): array
+    {
+        $lastWetFeed = DailyReport::query()
+            ->whereDate('report_date', '<=', $today->toDateString())
+            ->where(function ($q) {
+                $q->where('carrot_kg', '>', 0)
+                    ->orWhere('carrot_pulp_kg', '>', 0);
+            })
+            ->orderByDesc('report_date')
+            ->first();
+
+        if (! $lastWetFeed) {
+            return [
+                'last_date_jalali' => null,
+                'days_since_last' => null,
+                'status' => 'no_data',
+                'is_due' => true,
+                'message' => 'هنوز خوراک‌دهی تر (هویج/تفاله) در #گزارش ثبت نشده است؛ امروز وضعیت خوراک تر سالن بررسی و ثبت شود.',
+            ];
+        }
+
+        $daysSince = max(0, (int) $lastWetFeed->report_date->copy()->startOfDay()->diffInDays($today, false));
+        $lastJalali = JalaliHelper::toJalaliDate($lastWetFeed->report_date);
+
+        if ($daysSince === 0) {
+            return [
+                'last_date_jalali' => $lastJalali,
+                'days_since_last' => 0,
+                'status' => 'fed_today',
+                'is_due' => false,
+                'message' => 'خوراک تر امروز ثبت شده است ✅',
+            ];
+        }
+
+        if ($daysSince === 1) {
+            return [
+                'last_date_jalali' => $lastJalali,
+                'days_since_last' => 1,
+                'status' => 'ok_tomorrow',
+                'is_due' => false,
+                'message' => "آخرین خوراک تر دیروز ({$lastJalali}) داده شده — نوبت بعدی: فردا.",
+            ];
+        }
+
+        if ($daysSince === 2) {
+            return [
+                'last_date_jalali' => $lastJalali,
+                'days_since_last' => 2,
+                'status' => 'due_today',
+                'is_due' => true,
+                'message' => "امروز نوبت خوراک‌دهی تر کل سالن (~۲ بشکه تفاله / ۵۰ کیلو) است (آخرین بار: {$lastJalali}).",
+            ];
+        }
+
+        return [
+            'last_date_jalali' => $lastJalali,
+            'days_since_last' => $daysSince,
+            'status' => 'overdue_critical',
+            'is_due' => true,
+            'message' => '🚨 هشدار قرمز تغذیه: ' . JalaliHelper::toPersianDigits($daysSince)
+                . " روز است خوراک تر ثبت نشده (آخرین بار: {$lastJalali})! خطر شدید کم‌آبی و هم‌خواری لاروها.",
         ];
     }
 

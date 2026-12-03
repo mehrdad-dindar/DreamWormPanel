@@ -8,6 +8,11 @@ Artisan::command('inspire', function () {
     $this->comment(Inspiring::quote());
 })->purpose('Display an inspiring quote');
 
+// Automatic Retry for Temporarily Failed AI Messages (every 2 minutes)
+Schedule::command('farm:retry-pending-ai')
+    ->everyTwoMinutes()
+    ->withoutOverlapping();
+
 // Automated Mealworm Farm Schedulers (Asia/Tehran)
 Schedule::command('farm:morning-brief')
     ->dailyAt('08:00')

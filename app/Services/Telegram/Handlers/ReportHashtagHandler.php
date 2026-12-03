@@ -5,6 +5,7 @@ namespace App\Services\Telegram\Handlers;
 use App\Models\DailyReport;
 use App\Models\InventoryMovement;
 use App\Models\Task;
+use App\Models\TelegramUpdate;
 use App\Models\User;
 use App\Models\WorkSession;
 use App\Services\ChatMemoryService;
@@ -21,23 +22,48 @@ class ReportHashtagHandler
         private readonly MessengerService $messenger,
     ) {}
 
-    public function handle(User $user, string $platform, int $externalUserId, string $text, int $chatId, int $messageId): void
-    {
+    /**
+     * Returns 'completed', 'retry', or 'failed'.
+     */
+    public function handle(
+        User $user,
+        string $platform,
+        int $externalUserId,
+        string $text,
+        int $chatId,
+        int $messageId,
+        ?TelegramUpdate $updateRecord = null
+    ): string {
         $name = $user->respectfulName();
+        $botReplyId = $updateRecord?->bot_reply_message_id;
 
         if (! $user->isFarmMember()) {
-            $this->messenger->sendToPlatform(
-                $platform,
-                $chatId,
-                "{$name} عزیز، دسترسی ثبت گزارش تولید برای حساب شما فعال نیست.",
-                $messageId
-            );
+            $msg = "{$name} عزیز، دسترسی ثبت گزارش تولید برای حساب شما فعال نیست.";
+            $this->messenger->editOrReplyAndMirror($platform, $chatId, $messageId, $botReplyId, $msg, false);
 
-            return;
+            return 'failed';
         }
 
-        if (DailyReport::where('platform', $platform)->where('telegram_message_id', $messageId)->exists()) {
-            return;
+        $todayCarbon = JalaliHelper::today();
+        $today = $todayCarbon->toDateString();
+
+        // 1) Optimistic Draft Creation (Zero Data Loss)
+        $report = DailyReport::firstOrCreate(
+            [
+                'platform' => $platform,
+                'telegram_message_id' => $messageId,
+            ],
+            [
+                'user_id' => $user->id,
+                'report_date' => $today,
+                'raw_message' => $text,
+                'notes' => $text,
+                'ai_status' => 'pending',
+            ]
+        );
+
+        if ($report->ai_status === 'completed') {
+            return 'completed';
         }
 
         $systemPrompt = <<<'PROMPT'
@@ -57,7 +83,7 @@ Rules:
 - humidity: relative humidity percentage (رطوبت), else null
 - work_hours: total work hours mentioned (either explicit like "۳ ساعت + ۲ ساعت = 5", OR a time range like "از ساعت ۱۲ تا ۲۳" -> 23 - 12 = 11), else null
 - mortality_status: one of "normal", "low", "elevated", "critical" (based on تلفات/مرگ‌ومیر), default "normal"
-- notes: short clean Persian summary of observations/activities (e.g. آماده سازی غذا، مشمبا، تخم‌گیری و...), else null
+- notes: short clean Persian summary of observations/activities, else null
 
 Return exact JSON keys:
 {"bran_bags":null,"bran_kg":null,"carrot_crates":null,"carrot_kg":null,"carrot_pulp_barrels":null,"carrot_pulp_kg":null,"larvae_harvested_kg":0,"frass_kg":0,"temperature":null,"humidity":null,"work_hours":null,"mortality_status":"normal","notes":null}
@@ -66,14 +92,20 @@ PROMPT;
         $parsed = $this->ai->extractJson($systemPrompt, $text);
 
         if ($parsed === null) {
+            if ($this->ai->isRetryableError() && $updateRecord !== null) {
+                return 'retry';
+            }
+
+            $report->update(['ai_status' => 'failed']);
             $errMsg = $this->ai->buildUserFriendlyErrorMessage(
                 $name,
-                "{$name} عزیز، در خواندن متن گزارش مشکلی پیش آمد 🙏 لطفاً یک‌بار دیگر اعداد دما، رطوبت یا مصرف سبوس/هویج را شفاف‌تر ارسال بفرمایید."
+                "{$name} عزیز، در خواندن متن گزارش مشکلی پیش آمد 🙏 لطفاً یک‌بار دیگر اعداد دما، رطوبت یا مصرف سبوس/هویج را شفاف‌تر ارسال بفرمایید.",
+                $user->canAssignTasks()
             );
 
-            $this->messenger->sendToPlatform($platform, $chatId, $errMsg, $messageId);
+            $this->messenger->editOrReplyAndMirror($platform, $chatId, $messageId, $botReplyId, $errMsg, false);
 
-            return;
+            return 'failed';
         }
 
         $branBagKg = (float) config('farm.units.bran_bag_kg', 33.0);
@@ -111,15 +143,9 @@ PROMPT;
             ? $parsed['mortality_status']
             : 'normal';
 
-        $todayCarbon = JalaliHelper::today();
-        $today = $todayCarbon->toDateString();
-
         $notes = trim((string) ($parsed['notes'] ?? ''));
 
-        $report = DailyReport::create([
-            'user_id' => $user->id,
-            'platform' => $platform,
-            'report_date' => $today,
+        $report->update([
             'bran_kg' => $branKg,
             'carrot_kg' => $carrotKg,
             'carrot_pulp_kg' => $carrotPulpKg,
@@ -129,11 +155,10 @@ PROMPT;
             'humidity' => $humidity,
             'mortality_status' => $mortality,
             'notes' => $notes !== '' ? $notes : null,
-            'raw_message' => $text,
-            'telegram_message_id' => $messageId,
+            'ai_status' => 'completed',
         ]);
 
-        if ($branKg > 0) {
+        if ($branKg > 0 && ! InventoryMovement::where('reference_type', 'daily_report')->where('reference_id', $report->id)->exists()) {
             InventoryMovement::create([
                 'item' => InventoryMovement::ITEM_BRAN,
                 'movement_type' => InventoryMovement::TYPE_OUT,
@@ -142,28 +167,31 @@ PROMPT;
                 'reference_type' => 'daily_report',
                 'reference_id' => $report->id,
                 'user_id' => $user->id,
-                'movement_date' => $today,
+                'movement_date' => $report->report_date->toDateString(),
                 'notes' => "مصرف روزانه گزارش #{$report->id}",
             ]);
         }
 
         $workSessionCreated = false;
         if ($workHours !== null && $workHours > 0) {
-            $start = $todayCarbon->copy()->setTime(9, 0);
-            $end = $start->copy()->addMinutes((int) round($workHours * 60));
+            $tag = "[report:#{$report->id}]";
+            if (! WorkSession::where('user_id', $user->id)->where('description', 'like', "%{$tag}%")->exists()) {
+                $start = $report->report_date->copy()->timezone(JalaliHelper::TIMEZONE)->setTime(9, 0);
+                $end = $start->copy()->addMinutes((int) round($workHours * 60));
 
-            WorkSession::create([
-                'user_id' => $user->id,
-                'start_time' => $start,
-                'end_time' => $end,
-                'description' => 'ثبت خودکار از #گزارش: ' . ($notes !== '' ? $notes : 'فعالیت کارگاهی'),
-            ]);
-            $workSessionCreated = true;
+                WorkSession::create([
+                    'user_id' => $user->id,
+                    'start_time' => $start,
+                    'end_time' => $end,
+                    'description' => "ثبت خودکار از #گزارش {$tag}: " . ($notes !== '' ? $notes : 'فعالیت کارگاهی'),
+                ]);
+                $workSessionCreated = true;
+            }
         }
 
         $aiReminder = $this->buildPersonalizedReminder($user, $report, $platform, $externalUserId);
 
-        $jalaliDate = JalaliHelper::toJalaliDate($today);
+        $jalaliDate = JalaliHelper::toJalaliDate($report->report_date);
         $lines = [
             "✅ <b>گزارش تولید ثبت شد</b> ({$jalaliDate})",
             '👤 <b>ثبت‌کننده:</b> ' . TelegramBotService::escape($name),
@@ -202,9 +230,10 @@ PROMPT;
         }
 
         $reply = implode("\n", $lines);
-        $this->messenger->replyAndMirror($platform, $chatId, $messageId, $reply);
-
+        $this->messenger->editOrReplyAndMirror($platform, $chatId, $messageId, $botReplyId, $reply);
         $this->memory->rememberTurn($platform, $externalUserId, $user, '#گزارش', $text, strip_tags($reply));
+
+        return 'completed';
     }
 
     private function buildPersonalizedReminder(User $user, DailyReport $report, string $platform, int $externalUserId): ?string
@@ -219,6 +248,7 @@ PROMPT;
 
         $recentLogs = DailyReport::query()
             ->where('user_id', $user->id)
+            ->where('ai_status', 'completed')
             ->latest('id')
             ->limit(5)
             ->get()
@@ -228,12 +258,12 @@ PROMPT;
         $recentMemory = $this->memory->getRecentTurnsText($user, $platform, $externalUserId);
 
         $systemPrompt = <<<'PROMPT'
-You are a respectful, supportive Iranian Agri-Tech operations assistant for a mealworm farm.
-Write ONE short, warm, respectful Persian reminder (max 2 sentences) addressed to the team member.
+You are "الکس", a respectful, supportive Iranian Agri-Tech operations assistant for a mealworm farm.
+Write ONE short, warm, respectful Persian reminder (max 2 sentences, plain text only) addressed to the team member.
 Rules:
 - NEVER use the word "کارگر".
 - Reference any relevant open task or climate/production observation (ideal temp 25-28°C, humidity 55-65%) if helpful.
-- Do not invent dates or numbers. Keep it concise and encouraging.
+- Do not invent dates or numbers.
 PROMPT;
 
         $context = "نام عضو تیم: {$user->respectfulName()}\n"
@@ -242,6 +272,6 @@ PROMPT;
             . "۵ گزارش اخیر ایشان: {$recentLogs}\n"
             . "حافظه مکالمات اخیر:\n{$recentMemory}";
 
-        return $this->ai->generateText($systemPrompt, $context, 180);
+        return $this->ai->generateText($systemPrompt, $context, 1800);
     }
 }

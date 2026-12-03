@@ -4,6 +4,7 @@ namespace App\Services\Telegram\Handlers;
 
 use App\Models\Batch;
 use App\Models\BreederTray;
+use App\Models\TelegramUpdate;
 use App\Models\User;
 use App\Services\ChatMemoryService;
 use App\Services\MessengerService;
@@ -19,23 +20,30 @@ class BatchHashtagHandler
         private readonly MessengerService $messenger,
     ) {}
 
-    public function handle(User $user, string $platform, int $externalUserId, string $text, int $chatId, int $messageId): void
-    {
+    /**
+     * Returns 'completed', 'retry', or 'failed'.
+     */
+    public function handle(
+        User $user,
+        string $platform,
+        int $externalUserId,
+        string $text,
+        int $chatId,
+        int $messageId,
+        ?TelegramUpdate $updateRecord = null
+    ): string {
         $name = $user->respectfulName();
+        $botReplyId = $updateRecord?->bot_reply_message_id;
 
         if (! $user->canManageBatches()) {
-            $this->messenger->sendToPlatform(
-                $platform,
-                $chatId,
-                "{$name} عزیز، ثبت و ویرایش دسته‌های تولید (#بچ) برای مدیر اجرایی و تیم تولید فعال است.",
-                $messageId
-            );
+            $msg = "{$name} عزیز، ثبت و ویرایش دسته‌های تولید (#بچ) برای مدیر اجرایی و تیم تولید فعال است.";
+            $this->messenger->editOrReplyAndMirror($platform, $chatId, $messageId, $botReplyId, $msg, false);
 
-            return;
+            return 'failed';
         }
 
         if (Batch::where('platform', $platform)->where('telegram_message_id', $messageId)->exists()) {
-            return;
+            return 'completed';
         }
 
         $systemPrompt = <<<'PROMPT'
@@ -52,21 +60,21 @@ Actions:
 - "retire_trays": retire/empty breeder trays 1..50 after cycle 11
 - "pupation": log pupae collection (شفیره‌گیری) from a larvae batch with weight in grams and quality ("high", "medium", "low")
 - "create_batch": register a new larval/egg/pupa batch
-- "split": split dense larvae batch into more trays (days 45-48)
+- "split": split dense larvae batch into more trays
 - "update_stage": transition larval/pupa batch stage ("egg_micro", "larvae", "pupa")
 - "harvest": log commercial harvest of a larval batch (larvae kg / frass kg)
 - "retire_batch": mark a production batch as culled/retired
 
 Fields:
 - action: one of the above
-- tray_ranges: array of tray numbers or ranges 1..50 (e.g. ["1-10", "15"] for "توری ۱ تا ۱۰ و ۱۵"), empty [] if none
-- emptied_tray_ranges: array of tray numbers/ranges emptied during breeder_sort (e.g. ["8-10"] for "توری ۸ تا ۱۰ خالی شد"), empty [] if none
+- tray_ranges: array of tray numbers or ranges 1..50 (e.g. ["1-10", "15"]), empty [] if none
+- emptied_tray_ranges: array of tray numbers/ranges emptied during breeder_sort, empty [] if none
 - batch_numbers: array of production batch numbers (for larval/pupa batches), empty [] if none
-- source_batch_number: integer if a source batch (e.g. pupa batch for stocking trays, or larvae batch for pupation/split) is mentioned, else null
+- source_batch_number: integer if a source batch is mentioned, else null
 - stage: one of "egg_micro", "larvae", "pupa", else null
 - actual_boxes: integer count of new/added production trays (سینی) if mentioned, else null
 - grams_per_tray: integer (300 or 400) if mentioned, else null
-- pupa_weight_grams: integer weight of pupae in grams (convert kg to grams if given in kg), else null
+- pupa_weight_grams: integer weight of pupae in grams, else null
 - pupa_quality: "high", "medium", or "low", else null
 - harvested_larvae_kg: float if mentioned, else null
 - frass_kg: float if mentioned, else null
@@ -79,13 +87,18 @@ PROMPT;
         $parsed = $this->ai->extractJson($systemPrompt, $text);
 
         if ($parsed === null) {
+            if ($this->ai->isRetryableError() && $updateRecord !== null) {
+                return 'retry';
+            }
+
             $errMsg = $this->ai->buildUserFriendlyErrorMessage(
                 $name,
-                "{$name} عزیز، پیام #بچ قابل تشخیص نبود 🙏 لطفاً شماره توری (۱ تا ۵۰) یا شماره بچ و تعداد سینی را واضح‌تر بفرمایید."
+                "{$name} عزیز، پیام #بچ قابل تشخیص نبود 🙏 لطفاً شماره توری (۱ تا ۵۰) یا شماره بچ و تعداد سینی را واضح‌تر بفرمایید.",
+                $user->canAssignTasks()
             );
-            $this->messenger->sendToPlatform($platform, $chatId, $errMsg, $messageId);
+            $this->messenger->editOrReplyAndMirror($platform, $chatId, $messageId, $botReplyId, $errMsg, false);
 
-            return;
+            return 'failed';
         }
 
         $trayNumbers = $this->expandTrayNumbers($parsed['tray_ranges'] ?? []);
@@ -98,7 +111,7 @@ PROMPT;
             'stock_trays' => $this->handleStockTrays($parsed, $trayNumbers, $today),
             'egg_harvest' => $this->handleEggHarvest($user, $platform, $parsed, $trayNumbers, $today, $messageId),
             'breeder_sort' => $this->handleBreederSort($parsed, $trayNumbers, $emptiedTrayNumbers, $today),
-            'retire_trays' => $this->handleRetireTrays($parsed, $trayNumbers),
+            'retire_trays' => $this->handleRetireTrays($trayNumbers),
             'pupation' => $this->handlePupation($user, $platform, $parsed, $batchNumbers, $today, $messageId),
             'split' => $this->handleSplit($user, $platform, $parsed, $batchNumbers, $today, $messageId),
             'update_stage' => $this->handleStageUpdate($parsed, $batchNumbers, $today),
@@ -109,9 +122,10 @@ PROMPT;
 
         $reply .= "\n\n" . $this->fleetUtilizationFooter();
 
-        $this->messenger->replyAndMirror($platform, $chatId, $messageId, $reply);
-
+        $this->messenger->editOrReplyAndMirror($platform, $chatId, $messageId, $botReplyId, $reply);
         $this->memory->rememberTurn($platform, $externalUserId, $user, '#بچ', $text, strip_tags($reply));
+
+        return 'completed';
     }
 
     private function expandTrayNumbers(mixed $rawRanges): array
@@ -171,7 +185,7 @@ PROMPT;
     private function handleStockTrays(array $parsed, array $trayNumbers, Carbon $today): string
     {
         if (empty($trayNumbers)) {
-            return '⚠️ لطفاً شماره توری‌های مولد (۱ تا ۵۰) که با سوسک جوان پر شده‌اند را مشخص بفرمایید؛ مثلاً: <i>توری ۱ تا ۱۰ با سوسک جوان ۳۰۰ گرمی پر شد</i>.';
+            return '⚠️ لطفاً شماره توری‌های مولد (۱ تا ۵۰) که با سوسک جوان پر شده‌اند را مشخص بفرمایید.';
         }
 
         $interval = (int) config('farm.breeding.egg_harvest_interval_days', 5);
@@ -274,7 +288,7 @@ PROMPT;
                 'egg_date' => $today->toDateString(),
                 'stage_started_at' => $today->toDateString(),
                 'actual_boxes' => $eggBoxes,
-                'expected_harvest_date' => $today->copy()->addDays(70)->toDateString(),
+                'expected_harvest_date' => $today->copy()->addDays(85)->toDateString(),
                 'watering_dates' => Batch::calculateDates('water', $today, 14, 1),
                 'feeding_dates' => Batch::calculateDates('feed', $today, 22, 2),
                 'fertilization_dates' => Batch::calculateDates('fertilize', $today, 2, 20),
@@ -333,7 +347,7 @@ PROMPT;
         return implode("\n", $lines);
     }
 
-    private function handleRetireTrays(array $parsed, array $trayNumbers): string
+    private function handleRetireTrays(array $trayNumbers): string
     {
         if (empty($trayNumbers)) {
             return '⚠️ لطفاً شماره توری‌هایی (۱ تا ۵۰) که از چرخه خارج شدند را مشخص بفرمایید.';
@@ -398,7 +412,7 @@ PROMPT;
         ];
 
         if ($stage === Batch::STAGE_EGG_MICRO) {
-            $data['expected_harvest_date'] = $today->copy()->addDays(70)->toDateString();
+            $data['expected_harvest_date'] = $today->copy()->addDays(85)->toDateString();
             $data['watering_dates'] = Batch::calculateDates('water', $today, 14, 1);
             $data['feeding_dates'] = Batch::calculateDates('feed', $today, 22, 2);
             $data['fertilization_dates'] = Batch::calculateDates('fertilize', $today, 2, 20);
@@ -484,10 +498,10 @@ PROMPT;
             'batch_number' => $newNumber,
             'platform' => $platform,
             'parent_batch_id' => $parent->id,
-            'stage' => $parent->stage,
+            'stage' => Batch::STAGE_LARVAE,
             'status' => Batch::STATUS_ACTIVE,
             'egg_date' => $parent->egg_date,
-            'stage_started_at' => $parent->stage_started_at ?? $today->toDateString(),
+            'stage_started_at' => $today->toDateString(),
             'actual_boxes' => $addedBoxes,
             'expected_harvest_date' => $parent->expected_harvest_date,
             'notes' => $parsed['notes'] ?? "انشعاب تقسیم تراکم از بچ #{$parent->batch_number}",
@@ -553,6 +567,29 @@ PROMPT;
 
         return "🎉 <b>برداشت بچ #{$batch->batch_number} ثبت شد</b>\n"
             . '🪱 لارو: ' . JalaliHelper::toPersianDigits($larvaeKg) . ' کیلوگرم | 🌱 فراس: ' . JalaliHelper::toPersianDigits($frassKg) . ' کیلوگرم';
+    }
+
+    private function handleRetireBatch(array $parsed, array $batchNumbers): string
+    {
+        if (empty($batchNumbers)) {
+            return '⚠️ لطفاً شماره بچ مورد نظر برای خروج از چرخه را ذکر بفرمایید.';
+        }
+
+        $batches = Batch::whereIn('batch_number', $batchNumbers)->get();
+        if ($batches->isEmpty()) {
+            return '⚠️ بچی با شماره اعلام‌شده پیدا نشد.';
+        }
+
+        foreach ($batches as $batch) {
+            $batch->update([
+                'status' => Batch::STATUS_CULLED,
+                'notes' => $parsed['notes'] ?? $batch->notes,
+            ]);
+        }
+
+        $list = $batches->pluck('batch_number')->map(fn ($n) => "#{$n}")->implode('، ');
+
+        return "🛑 <b>بچ(های) {$list} از چرخه تولید خارج شدند.</b>";
     }
 
     private function fleetUtilizationFooter(): string
