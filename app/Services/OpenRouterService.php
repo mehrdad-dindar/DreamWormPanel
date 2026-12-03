@@ -22,15 +22,32 @@ class OpenRouterService
         return $this->lastError;
     }
 
-    public function buildUserFriendlyErrorMessage(string $respectfulName, string $unclearTextHint): string
+    public function isRetryableError(): bool
     {
+        $code = $this->lastError['code'] ?? null;
+
+        return in_array($code, [
+            self::ERR_RATE_LIMITED,
+            self::ERR_NETWORK,
+            self::ERR_PROVIDER,
+        ], true);
+    }
+
+    public function buildUserFriendlyErrorMessage(
+        string $respectfulName,
+        string $unclearTextHint,
+        bool $isSupervisor = false
+    ): string {
         $code = $this->lastError['code'] ?? self::ERR_INVALID_JSON;
+        $adminHint = $isSupervisor
+            ? 'لطفاً لاگ سرور را بررسی بفرمایید.'
+            : 'لطفاً به مهرداد عزیز اطلاع دهید تا لاگ بررسی شود.';
 
         return match ($code) {
             self::ERR_RATE_LIMITED => "⏳ {$respectfulName} عزیز، سرویس هوش مصنوعی در این لحظه با محدودیت موقت (خطای ۴۲۹) روبه‌روست. لطفاً لحظاتی دیگر مجدداً ارسال بفرمایید 🙏",
             self::ERR_NETWORK => "🌐 {$respectfulName} عزیز، ارتباط با سرور پردازش هوشمند برقرار نشد. لطفاً لحظاتی دیگر مجدداً ارسال بفرمایید 🙏",
-            self::ERR_CONFIG => "⚙️ {$respectfulName} عزیز، تنظیمات کلید سرویس هوشمند در سرور ناقص است. لطفاً به مهرداد عزیز اطلاع دهید.",
-            self::ERR_PROVIDER => "⚠️ {$respectfulName} عزیز، در حال حاضر سرویس‌دهنده هوش مصنوعی خطای فنی برگرداند. لطفاً به مهرداد عزیز اطلاع دهید تا لاگ بررسی شود.",
+            self::ERR_CONFIG => "⚙️ {$respectfulName} عزیز، تنظیمات کلید سرویس هوشمند در سرور ناقص است. {$adminHint}",
+            self::ERR_PROVIDER => "⚠️ {$respectfulName} عزیز، در حال حاضر سرویس‌دهنده هوش مصنوعی خطای فنی برگرداند. {$adminHint}",
             default => $unclearTextHint,
         };
     }

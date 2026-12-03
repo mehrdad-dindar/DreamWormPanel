@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Models\User;
 use App\Services\BreedingEngineService;
 use App\Services\MessengerService;
 use App\Services\OpenRouterService;
@@ -55,10 +56,10 @@ class FarmMorningBriefCommand extends Command
             "☀️ <b>برنامه عملیاتی صبحگاهی کارگاه</b> — {$data['jalali_full_date']}",
         ];
 
-        // 1. Today's Shift
+        // 1. Today's Shift with Real Mentions
         if ($data['shifts']['has_schedule']) {
             $shiftParts = array_map(function (array $s) {
-                $userModel = ! empty($s['user_id']) ? \App\Models\User::find($s['user_id']) : null;
+                $userModel = ! empty($s['user_id']) ? User::find($s['user_id']) : null;
                 $nameTag = $userModel
                     ? TelegramBotService::mentionTag($userModel, $s['name'])
                     : TelegramBotService::escape($s['name']);
@@ -70,7 +71,19 @@ class FarmMorningBriefCommand extends Command
             $lines[] = '🧑‍🌾 <b>مسئول شیفت امروز:</b> برنامه شیفت ثبت نشده است.';
         }
 
-        // 2. Climate 3-day average & alerts
+        // 2. Wet Feeding Every-Other-Day Watchdog (Kasra's Rule) + Hygiene
+        $wf = $data['wet_feed'];
+        $wfIcon = match ($wf['status']) {
+            'overdue_critical' => '🚨',
+            'due_today' => '🥕',
+            default => '🥣',
+        };
+        $lines[] = "{$wfIcon} <b>خوراک‌دهی تر (یک‌روزدرمیان):</b> " . TelegramBotService::escape($wf['message']);
+        if ($wf['is_due']) {
+            $lines[] = '  🧹 <i>یادآوری بهداشت سالن: پس از خوراک‌دهی، هیچ ماده فاسدشدنی یا پسماندی روی سینک و کف سالن باقی نماند (جلوگیری از مگس و کپک).</i>';
+        }
+
+        // 3. Climate 3-day average & alerts
         $climate = $data['climate'];
         $tempStr = $climate['avg_temp'] !== null ? JalaliHelper::toPersianDigits($climate['avg_temp']) . '°C' : 'ثبت‌نشده';
         $humStr = $climate['avg_humidity'] !== null ? JalaliHelper::toPersianDigits($climate['avg_humidity']) . '%' : 'ثبت‌نشده';
@@ -80,7 +93,7 @@ class FarmMorningBriefCommand extends Command
             $lines[] = '  ⚠️ ' . TelegramBotService::escape($alert);
         }
 
-        // 3. 50-Tray Breeder Fleet & Pupation Pipeline
+        // 4. 50-Tray Breeder Fleet & Pupation Pipeline
         $bf = $data['breeder_fleet'];
         $pp = $data['pupation_pipeline'];
         $lines[] = '';
@@ -115,7 +128,7 @@ class FarmMorningBriefCommand extends Command
                 . JalaliHelper::toPersianDigits($pp['net_deficit_trays']) . " توری){$candidateStr}";
         }
 
-        // 4. DreamWorm 2-Pass Sifting & Sizing Biological Actions
+        // 5. DreamWorm 2-Pass Sifting & Sizing Biological Actions
         $ba = $data['batch_actions'];
         $batchLines = [];
         if (! empty($ba['first_sift_split_overdue'])) {
@@ -143,7 +156,7 @@ class FarmMorningBriefCommand extends Command
             $lines = array_merge($lines, $batchLines);
         }
 
-        // 5. Bran Runway, Feed Estimate & Hall Capacity
+        // 6. Bran Runway & Hall Capacity
         $fi = $data['feed_and_inventory'];
         $cap = $data['capacity'];
         $runwayLabel = $fi['bran_runway_days'] !== null
@@ -152,7 +165,7 @@ class FarmMorningBriefCommand extends Command
         $branIcon = $fi['bran_alert'] === 'ok' ? '🌾' : '🔴';
 
         $lines[] = '';
-        $lines[] = "{$branIcon} <b>انبار سبوس و خوراک تخمینی:</b> موجودی موثر "
+        $lines[] = "{$branIcon} <b>انبار سبوس:</b> موجودی موثر "
             . JalaliHelper::toPersianDigits($fi['effective_bran_stock_kg'])
             . " کیلوگرم (Runway: <b>{$runwayLabel}</b>)";
 
@@ -161,14 +174,11 @@ class FarmMorningBriefCommand extends Command
             $lines[] = "  🚨 <b>هشدار تدارکات:</b> موجودی سبوس زیر {$warningDays} روز است! هماهنگی خرید فوری با یوسف و مهرداد عزیز.";
         }
 
-        $lines[] = '  🥕 برآورد خوراک سالن: سبوس تازه ~' . JalaliHelper::toPersianDigits($fi['active_daily_bran_rate_kg'])
-            . ' کیلو/روز | تفاله هویج یک‌روزدرمیان ~۲ بشکه (۵۰ کیلو)';
-
         $lines[] = '🏭 <b>اشغال سالن:</b> '
             . JalaliHelper::toPersianDigits($cap['used_trays']) . '/' . JalaliHelper::toPersianDigits($cap['total_capacity'])
             . ' سینی (' . JalaliHelper::toPersianDigits($cap['utilization_pct']) . '%)';
 
-        // 6. Open Tasks per Team Member
+        // 7. Open Tasks per Team Member
         $tasks = $data['tasks'];
         if ($tasks['open_count'] > 0) {
             $lines[] = '';
@@ -183,7 +193,7 @@ class FarmMorningBriefCommand extends Command
             }
         }
 
-        // 7. Respectful AI Motivational Note
+        // 8. Respectful AI Motivational Note
         $aiNote = $this->generateAiMotivation($data, $ai);
         $lines[] = '';
         $lines[] = '✨ ' . TelegramBotService::escape($aiNote);
@@ -201,28 +211,27 @@ class FarmMorningBriefCommand extends Command
     private function generateAiMotivation(array $data, OpenRouterService $ai): string
     {
         $systemPrompt = <<<'PROMPT'
-You are a respectful, encouraging Iranian Agri-Tech operations coordinator for DreamWorm mealworm farm.
+You are "الکس", a respectful, encouraging Iranian Agri-Tech operations coordinator for DreamWorm mealworm farm.
 Write ONE short, warm, motivating Persian morning note (max 2 sentences, plain text only, NO markdown/HTML/asterisks).
 Rules:
 - NEVER use the word "کارگر".
-- Address the team respectfully (e.g. "همکاران گرامی" or the shift lead's name).
-- Highlight the top priority of today cleanly without inventing numbers or dates.
+- Highlight today's top priority (especially if wet feeding is overdue/due or cycle 8 sorting is due) cleanly without inventing numbers.
 PROMPT;
 
         $shiftNames = collect($data['shifts']['items'])->pluck('name')->implode(' و ') ?: 'تیم محترم';
         $context = "مسئول شیفت امروز: {$shiftNames}\n"
+            . "وضعیت خوراک تر: {$data['wet_feed']['status']} ({$data['wet_feed']['message']})\n"
             . "توری‌های نیازمند تخم‌گیری: {$data['breeder_fleet']['due_harvest_count']}\n"
             . "توری‌های نیازمند زنده‌مرده‌گیری سیکل ۸: {$data['breeder_fleet']['needs_sorting_count']}\n"
-            . 'وضعیت اقلیم: ' . (implode(' | ', $data['climate']['alerts']) ?: 'پایدار و مطلوب') . "\n"
             . "وضعیت سبوس: {$data['feed_and_inventory']['bran_alert']}\n"
             . "وظایف باز: {$data['tasks']['open_count']}";
 
-        $generated = $ai->generateText($systemPrompt, $context, 160);
+        $generated = $ai->generateText($systemPrompt, $context, 1800);
 
         if (filled($generated)) {
             return trim(strip_tags($generated));
         }
 
-        return "{$shiftNames} عزیز، روزتان بخیر و پرانرژی؛ لطفاً پس از انجام امور شیفت امروز، گزارش دما، رطوبت و وضعیت توری‌ها را با #گزارش یا #بچ ثبت بفرمایید.";
+        return "{$shiftNames} عزیز، روزتان بخیر و پرانرژی؛ لطفاً پس از انجام امور شیفت امروز، گزارش دما، رطوبت و خوراک‌دهی را با #گزارش ثبت بفرمایید.";
     }
 }

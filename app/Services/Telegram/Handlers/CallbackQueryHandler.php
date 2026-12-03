@@ -2,7 +2,9 @@
 
 namespace App\Services\Telegram\Handlers;
 
+use App\Models\InventoryMovement;
 use App\Models\Task;
+use App\Models\Transaction;
 use App\Models\User;
 use App\Services\BreedingEngineService;
 use App\Services\MessengerService;
@@ -37,8 +39,23 @@ class CallbackQueryHandler
         }
 
         if (str_starts_with($data, 'task:done:')) {
-            $code = substr($data, strlen('task:done:'));
-            $this->completeTask($user, $platform, $callbackId, $chatId, $messageId, $code);
+            $this->completeTask($user, $platform, $callbackId, $chatId, $messageId, substr($data, strlen('task:done:')));
+
+            return;
+        }
+
+        if (str_starts_with($data, 'tx:type:')) {
+            $parts = explode(':', $data);
+            if (count($parts) === 4) {
+                $this->reclassifyTransaction($user, $platform, $callbackId, $chatId, $messageId, (int) $parts[2], $parts[3]);
+
+                return;
+            }
+        }
+
+        if (str_starts_with($data, 'tx:delete:')) {
+            $txId = (int) substr($data, strlen('tx:delete:'));
+            $this->deleteTransaction($user, $platform, $callbackId, $chatId, $messageId, $txId);
 
             return;
         }
@@ -50,6 +67,84 @@ class CallbackQueryHandler
             'farm:pupation' => $this->sendPupation($user, $platform, $callbackId, $chatId, $messageId),
             default => $this->messenger->answerCallbackQuery($platform, $callbackId, 'دستور نامعتبر است.'),
         };
+    }
+
+    private function reclassifyTransaction(
+        User $user,
+        string $platform,
+        string $callbackId,
+        int $chatId,
+        int $messageId,
+        int $transactionId,
+        string $newType
+    ): void {
+        if (! $user->canRecordFinance()) {
+            $this->messenger->answerCallbackQuery($platform, $callbackId, 'فقط مدیر اجرایی و بخش فروش اجازه اصلاح مالی دارند.', true);
+
+            return;
+        }
+
+        $transaction = Transaction::with('user')->find($transactionId);
+        if (! $transaction || ! array_key_exists($newType, Transaction::typeLabels())) {
+            $this->messenger->answerCallbackQuery($platform, $callbackId, 'تراکنش پیدا نشد.', true);
+
+            return;
+        }
+
+        $newCategory = match ($newType) {
+            Transaction::TYPE_PASS_THROUGH => 'امانی و واسطه‌ای',
+            Transaction::TYPE_DEBT_REPAYMENT => 'تسویه قرض / بدهی',
+            Transaction::TYPE_PARTNER_WITHDRAWAL => 'برداشت شریک',
+            Transaction::TYPE_CAPITAL_INJECTION => 'تامین سرمایه / تنخواه',
+            default => $transaction->category,
+        };
+
+        $transaction->update([
+            'type' => $newType,
+            'category' => $newCategory,
+        ]);
+
+        $card = FinanceHashtagHandler::formatTransactionCard($transaction->fresh(), $transaction->user?->respectfulName() ?? $user->respectfulName());
+        $card .= "\n\n✏️ <i>تصحیح نوع توسط " . TelegramBotService::escape($user->respectfulName()) . '</i>';
+
+        $this->messenger->answerCallbackQuery($platform, $callbackId, 'نوع تراکنش به «' . Transaction::typeLabel($newType) . '» تغییر یافت ✅');
+        $this->messenger->editMessage($platform, $chatId, $messageId, $card, FinanceHashtagHandler::buildCorrectionKeyboard($transaction->id));
+    }
+
+    private function deleteTransaction(
+        User $user,
+        string $platform,
+        string $callbackId,
+        int $chatId,
+        int $messageId,
+        int $transactionId
+    ): void {
+        if (! $user->canRecordFinance()) {
+            $this->messenger->answerCallbackQuery($platform, $callbackId, 'فقط مدیر اجرایی و بخش فروش اجازه حذف تراکنش دارند.', true);
+
+            return;
+        }
+
+        $transaction = Transaction::find($transactionId);
+        if (! $transaction) {
+            $this->messenger->answerCallbackQuery($platform, $callbackId, 'این تراکنش قبلاً حذف شده است.');
+
+            return;
+        }
+
+        InventoryMovement::where('reference_type', 'transaction')->where('reference_id', $transaction->id)->delete();
+        $amountText = JalaliHelper::formatToman((int) $transaction->amount);
+        $transaction->delete();
+
+        $mention = TelegramBotService::mentionTag($user);
+        $this->messenger->answerCallbackQuery($platform, $callbackId, "تراکنش #{$transactionId} حذف شد 🗑");
+        $this->messenger->editMessage(
+            $platform,
+            $chatId,
+            $messageId,
+            "🗑 <b>تراکنش #{$transactionId}</b> ({$amountText}) توسط {$mention} از سیستم حذف شد.",
+            ['inline_keyboard' => []]
+        );
     }
 
     private function sendFarmStatus(User $user, string $platform, string $callbackId, int $chatId, int $messageId): void
@@ -106,13 +201,7 @@ class CallbackQueryHandler
         }
 
         $this->messenger->answerCallbackQuery($platform, $callbackId, 'لیست کارهای شما ارسال شد');
-        $this->messenger->sendToPlatform(
-            $platform,
-            $chatId,
-            implode("\n", $lines),
-            $messageId,
-            ['inline_keyboard' => $buttons]
-        );
+        $this->messenger->sendToPlatform($platform, $chatId, implode("\n", $lines), $messageId, ['inline_keyboard' => $buttons]);
     }
 
     private function sendClimate(User $user, string $platform, string $callbackId, int $chatId, int $messageId): void

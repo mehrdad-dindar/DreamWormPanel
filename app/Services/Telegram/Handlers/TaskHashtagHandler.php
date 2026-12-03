@@ -3,6 +3,7 @@
 namespace App\Services\Telegram\Handlers;
 
 use App\Models\Task;
+use App\Models\TelegramUpdate;
 use App\Models\User;
 use App\Services\ChatMemoryService;
 use App\Services\MessengerService;
@@ -19,23 +20,49 @@ class TaskHashtagHandler
         private readonly MessengerService $messenger,
     ) {}
 
-    public function handle(User $user, string $platform, int $externalUserId, string $text, int $chatId, int $messageId): void
-    {
+    /**
+     * Returns 'completed', 'retry', or 'failed'.
+     */
+    public function handle(
+        User $user,
+        string $platform,
+        int $externalUserId,
+        string $text,
+        int $chatId,
+        int $messageId,
+        ?TelegramUpdate $updateRecord = null
+    ): string {
         $name = $user->respectfulName();
+        $botReplyId = $updateRecord?->bot_reply_message_id;
 
         if (! $user->canAssignTasks()) {
-            $this->messenger->sendToPlatform(
-                $platform,
-                $chatId,
-                "{$name} عزیز، تعریف و ابلاغ #وظیفه فقط توسط مدیر اجرایی (سرپرست) انجام می‌شود 🙏",
-                $messageId
-            );
+            $msg = "{$name} عزیز، تعریف و ابلاغ #وظیفه فقط توسط مدیر اجرایی (سرپرست) انجام می‌شود 🙏";
+            $this->messenger->editOrReplyAndMirror($platform, $chatId, $messageId, $botReplyId, $msg, false);
 
-            return;
+            return 'failed';
         }
 
-        if (Task::where('platform', $platform)->where('telegram_message_id', $messageId)->exists()) {
-            return;
+        $prefix = $platform === MessengerService::PLATFORM_BALE ? 'TB' : 'T';
+        $code = "{$prefix}-{$messageId}";
+
+        $task = Task::firstOrCreate(
+            [
+                'platform' => $platform,
+                'telegram_message_id' => $messageId,
+            ],
+            [
+                'code' => $code,
+                'task_type' => Task::TYPE_DAILY,
+                'assigned_by' => $user->id,
+                'accountable_id' => $user->id,
+                'description' => $text,
+                'status' => Task::STATUS_PENDING,
+                'ai_status' => 'pending',
+            ]
+        );
+
+        if ($task->ai_status === 'completed') {
+            return 'completed';
         }
 
         $systemPrompt = <<<'PROMPT'
@@ -55,24 +82,33 @@ PROMPT;
         $parsed = $this->ai->extractJson($systemPrompt, $text);
 
         if ($parsed === null) {
+            if ($this->ai->isRetryableError() && $updateRecord !== null) {
+                return 'retry';
+            }
+
+            $task->update(['ai_status' => 'failed']);
             $errMsg = $this->ai->buildUserFriendlyErrorMessage(
                 $name,
-                "{$name} عزیز، شرح وظیفه یا مسئول آن واضح نبود 🙏 لطفاً مجدداً با ذکر مجری و شرح کار ارسال بفرمایید."
+                "{$name} عزیز، شرح وظیفه یا مسئول آن واضح نبود 🙏 لطفاً مجدداً با ذکر مجری و شرح کار ارسال بفرمایید.",
+                $user->canAssignTasks()
             );
-            $this->messenger->sendToPlatform($platform, $chatId, $errMsg, $messageId);
+            $this->messenger->editOrReplyAndMirror($platform, $chatId, $messageId, $botReplyId, $errMsg, false);
 
-            return;
+            return 'failed';
         }
 
         if (trim((string) ($parsed['description'] ?? '')) === '') {
-            $this->messenger->sendToPlatform(
+            $task->delete();
+            $this->messenger->editOrReplyAndMirror(
                 $platform,
                 $chatId,
+                $messageId,
+                $botReplyId,
                 "{$name} عزیز، شرح وظیفه خالی بود 🙏 لطفاً شرح کار را بنویسید.",
-                $messageId
+                false
             );
 
-            return;
+            return 'failed';
         }
 
         $assigneeUser = $this->resolveTeamMember($parsed['assignee'] ?? null);
@@ -83,21 +119,15 @@ PROMPT;
             : Task::TYPE_DAILY;
 
         $deadline = $this->resolveDeadlineDeterministically($parsed['deadline_text'] ?? null);
-        $prefix = $platform === MessengerService::PLATFORM_BALE ? 'TB' : 'T';
-        $code = "{$prefix}-{$messageId}";
 
-        $task = Task::create([
-            'code' => $code,
-            'platform' => $platform,
+        $task->update([
             'task_type' => $taskType,
-            'assigned_by' => $user->id,
             'accountable_id' => $accountableUser->id,
             'assignee_id' => $assigneeUser?->id,
             'assignee_name' => $assigneeUser?->respectfulName() ?? ($parsed['assignee'] ?? null),
             'description' => trim((string) $parsed['description']),
             'deadline' => $deadline?->toDateString(),
-            'status' => Task::STATUS_PENDING,
-            'telegram_message_id' => $messageId,
+            'ai_status' => 'completed',
         ]);
 
         $assigneeLabel = $assigneeUser
@@ -130,9 +160,10 @@ PROMPT;
             ],
         ];
 
-        $this->messenger->replyAndMirror($platform, $chatId, $messageId, $reply, true, $replyMarkup);
-
+        $this->messenger->editOrReplyAndMirror($platform, $chatId, $messageId, $botReplyId, $reply, true, $replyMarkup);
         $this->memory->rememberTurn($platform, $externalUserId, $user, '#وظیفه', $text, strip_tags($reply));
+
+        return 'completed';
     }
 
     private function resolveTeamMember(?string $name): ?User

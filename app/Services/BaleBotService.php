@@ -65,6 +65,53 @@ class BaleBotService
         }
     }
 
+    public function editMessageText(
+        int|string $chatId,
+        int $messageId,
+        string $htmlOrMarkdownText,
+        ?array $replyMarkup = null
+    ): array {
+        if (! $this->isEnabled() || empty($chatId) || $messageId <= 0) {
+            return ['ok' => false, 'description' => 'Bale bot is disabled or invalid edit parameters'];
+        }
+
+        $token = (string) config('services.bale.token');
+        $payload = [
+            'chat_id' => $chatId,
+            'message_id' => $messageId,
+            'text' => self::htmlToBaleMarkdown($htmlOrMarkdownText),
+        ];
+
+        if ($replyMarkup !== null) {
+            $payload['reply_markup'] = $replyMarkup;
+        }
+
+        try {
+            $response = Http::timeout(15)
+                ->retry(1, 400)
+                ->post("https://tapi.bale.ai/bot{$token}/editMessageText", $payload);
+
+            if (! $response->successful()) {
+                Log::warning('Bale editMessageText failed', [
+                    'chat_id' => $chatId,
+                    'message_id' => $messageId,
+                    'status' => $response->status(),
+                    'body' => $response->body(),
+                ]);
+            }
+
+            return $response->json() ?? ['ok' => false, 'error_code' => $response->status()];
+        } catch (Throwable $e) {
+            Log::warning('Bale editMessageText exception', [
+                'chat_id' => $chatId,
+                'message_id' => $messageId,
+                'error' => $e->getMessage(),
+            ]);
+
+            return ['ok' => false, 'description' => $e->getMessage()];
+        }
+    }
+
     public function answerCallbackQuery(string $callbackQueryId, ?string $text = null, bool $showAlert = false): array
     {
         if (! $this->isEnabled() || $callbackQueryId === '') {

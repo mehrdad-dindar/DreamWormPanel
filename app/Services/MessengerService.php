@@ -28,6 +28,66 @@ class MessengerService
         return $this->telegram->sendMessage($chatId, $htmlText, $replyToMessageId, 'HTML', $replyMarkup);
     }
 
+    public function editMessage(
+        string $platform,
+        int|string $chatId,
+        int $messageId,
+        string $htmlText,
+        ?array $replyMarkup = null
+    ): array {
+        if ($platform === self::PLATFORM_BALE) {
+            return $this->bale->editMessageText($chatId, $messageId, $htmlText, $replyMarkup);
+        }
+
+        return $this->telegram->editMessageText($chatId, $messageId, $htmlText, 'HTML', $replyMarkup);
+    }
+
+    public static function extractSentMessageId(array $response): ?int
+    {
+        $id = data_get($response, 'result.message_id');
+
+        return is_numeric($id) && (int) $id > 0 ? (int) $id : null;
+    }
+
+    public function editOrReplyAndMirror(
+        string $originPlatform,
+        int|string $originChatId,
+        ?int $originMessageId,
+        ?int $botReplyMessageId,
+        string $htmlText,
+        bool $mirrorToOtherPlatform = true,
+        ?array $replyMarkup = null
+    ): void {
+        $edited = false;
+
+        if ($botReplyMessageId !== null && $botReplyMessageId > 0) {
+            $res = $this->editMessage($originPlatform, $originChatId, $botReplyMessageId, $htmlText, $replyMarkup);
+            $edited = ! empty($res['ok']);
+        }
+
+        if (! $edited) {
+            $this->sendToPlatform($originPlatform, $originChatId, $htmlText, $originMessageId, $replyMarkup);
+        }
+
+        if (! $mirrorToOtherPlatform || ! config('services.bale.mirror_cross_platform', true)) {
+            return;
+        }
+
+        if ($originPlatform === self::PLATFORM_TELEGRAM && $this->bale->isEnabled()) {
+            $baleTeamChatId = (string) config('services.bale.team_chat_id');
+            if ($baleTeamChatId !== '' && (string) $originChatId !== $baleTeamChatId) {
+                $mirrored = "📡 <i>[همگام‌سازی از تلگرام]</i>\n{$htmlText}";
+                $this->bale->sendMessage($baleTeamChatId, $mirrored, null, $replyMarkup);
+            }
+        } elseif ($originPlatform === self::PLATFORM_BALE) {
+            $telegramTeamChatId = (string) config('services.telegram-bot-api.team_chat_id');
+            if ($telegramTeamChatId !== '' && (string) $originChatId !== $telegramTeamChatId && filled(config('services.telegram-bot-api.token'))) {
+                $mirrored = "📡 <i>[همگام‌سازی از بله]</i>\n{$htmlText}";
+                $this->telegram->sendMessage($telegramTeamChatId, $mirrored, null, 'HTML', $replyMarkup);
+            }
+        }
+    }
+
     public function answerCallbackQuery(
         string $platform,
         string $callbackQueryId,
@@ -79,25 +139,7 @@ class MessengerService
         bool $mirrorToOtherPlatform = true,
         ?array $replyMarkup = null
     ): void {
-        $this->sendToPlatform($originPlatform, $originChatId, $htmlText, $originMessageId, $replyMarkup);
-
-        if (! $mirrorToOtherPlatform || ! config('services.bale.mirror_cross_platform', true)) {
-            return;
-        }
-
-        if ($originPlatform === self::PLATFORM_TELEGRAM && $this->bale->isEnabled()) {
-            $baleTeamChatId = (string) config('services.bale.team_chat_id');
-            if ($baleTeamChatId !== '' && (string) $originChatId !== $baleTeamChatId) {
-                $mirrored = "📡 <i>[همگام‌سازی از تلگرام]</i>\n{$htmlText}";
-                $this->bale->sendMessage($baleTeamChatId, $mirrored, null, $replyMarkup);
-            }
-        } elseif ($originPlatform === self::PLATFORM_BALE) {
-            $telegramTeamChatId = (string) config('services.telegram-bot-api.team_chat_id');
-            if ($telegramTeamChatId !== '' && (string) $originChatId !== $telegramTeamChatId && filled(config('services.telegram-bot-api.token'))) {
-                $mirrored = "📡 <i>[همگام‌سازی از بله]</i>\n{$htmlText}";
-                $this->telegram->sendMessage($telegramTeamChatId, $mirrored, null, 'HTML', $replyMarkup);
-            }
-        }
+        $this->editOrReplyAndMirror($originPlatform, $originChatId, $originMessageId, null, $htmlText, $mirrorToOtherPlatform, $replyMarkup);
     }
 
     public function broadcastToTeam(string $htmlText, ?array $replyMarkup = null): void

@@ -12,6 +12,12 @@ class Transaction extends Model
     public const TYPE_EXPENSE = 'expense';
     public const TYPE_CAPITAL_INJECTION = 'capital_injection';
     public const TYPE_PARTNER_WITHDRAWAL = 'partner_withdrawal';
+    public const TYPE_DEBT_REPAYMENT = 'debt_repayment';
+    public const TYPE_PASS_THROUGH = 'pass_through';
+
+    public const AI_STATUS_PENDING = 'pending';
+    public const AI_STATUS_COMPLETED = 'completed';
+    public const AI_STATUS_FAILED = 'failed';
 
     public const CATEGORIES = [
         'خرید سبوس',
@@ -27,6 +33,8 @@ class Transaction extends Model
         'قبوض و انرژی',
         'تامین سرمایه / تنخواه',
         'برداشت شریک',
+        'تسویه قرض / بدهی',
+        'امانی و واسطه‌ای',
         'سفارش سایت',
         'متفرقه',
     ];
@@ -47,8 +55,10 @@ class Transaction extends Model
         return [
             self::TYPE_INCOME => 'درآمد عملیاتی',
             self::TYPE_EXPENSE => 'هزینه عملیاتی',
-            self::TYPE_CAPITAL_INJECTION => 'تامین سرمایه / تنخواه',
-            self::TYPE_PARTNER_WITHDRAWAL => 'برداشت شریک',
+            self::TYPE_CAPITAL_INJECTION => 'آورده / تامین سرمایه شریک',
+            self::TYPE_PARTNER_WITHDRAWAL => 'برداشت / بازپرداخت به شریک',
+            self::TYPE_DEBT_REPAYMENT => 'تسویه قرض / بدهی غیرشریک',
+            self::TYPE_PASS_THROUGH => 'امانی / واسطه‌ای (خرید برای غیر)',
         ];
     }
 
@@ -57,29 +67,56 @@ class Transaction extends Model
         return self::typeLabels()[$type] ?? (string) $type;
     }
 
+    public static function typeIcon(?string $type): string
+    {
+        return match ($type) {
+            self::TYPE_INCOME => '💚',
+            self::TYPE_CAPITAL_INJECTION => '🏦',
+            self::TYPE_PARTNER_WITHDRAWAL => '💼',
+            self::TYPE_DEBT_REPAYMENT => '💳',
+            self::TYPE_PASS_THROUGH => '🤝',
+            default => '🧾',
+        };
+    }
+
     public static function categoryOptions(): array
     {
         return array_combine(self::CATEGORIES, self::CATEGORIES);
     }
 
+    public function scopeCompletedAi(Builder $query): Builder
+    {
+        return $query->where('ai_status', self::AI_STATUS_COMPLETED);
+    }
+
     public function scopeOperationalIncome(Builder $query): Builder
     {
-        return $query->where('type', self::TYPE_INCOME);
+        return $query->completedAi()->where('type', self::TYPE_INCOME);
     }
 
     public function scopeOperationalExpense(Builder $query): Builder
     {
-        return $query->where('type', self::TYPE_EXPENSE);
+        return $query->completedAi()->where('type', self::TYPE_EXPENSE);
     }
 
     public function scopeCapitalInjection(Builder $query): Builder
     {
-        return $query->where('type', self::TYPE_CAPITAL_INJECTION);
+        return $query->completedAi()->where('type', self::TYPE_CAPITAL_INJECTION);
     }
 
     public function scopePartnerWithdrawal(Builder $query): Builder
     {
-        return $query->where('type', self::TYPE_PARTNER_WITHDRAWAL);
+        return $query->completedAi()->where('type', self::TYPE_PARTNER_WITHDRAWAL);
+    }
+
+    public function scopeDebtRepayment(Builder $query): Builder
+    {
+        return $query->completedAi()->where('type', self::TYPE_DEBT_REPAYMENT);
+    }
+
+    public function scopePassThrough(Builder $query): Builder
+    {
+        return $query->completedAi()->where('type', self::TYPE_PASS_THROUGH);
     }
 
     public function user(): BelongsTo

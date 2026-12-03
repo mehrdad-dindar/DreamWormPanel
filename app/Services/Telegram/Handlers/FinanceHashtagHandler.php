@@ -3,6 +3,7 @@
 namespace App\Services\Telegram\Handlers;
 
 use App\Models\InventoryMovement;
+use App\Models\TelegramUpdate;
 use App\Models\Transaction;
 use App\Models\User;
 use App\Services\ChatMemoryService;
@@ -25,6 +26,9 @@ class FinanceHashtagHandler
         private readonly SalesOrderSyncService $salesOrderSync,
     ) {}
 
+    /**
+     * Returns 'completed', 'retry', or 'failed'.
+     */
     public function handle(
         User $user,
         string $platform,
@@ -32,160 +36,168 @@ class FinanceHashtagHandler
         string $text,
         int $chatId,
         int $messageId,
-        ?string $imageFileId = null
-    ): void {
+        ?string $imageFileId = null,
+        ?TelegramUpdate $updateRecord = null
+    ): string {
         $name = $user->respectfulName();
+        $botReplyId = $updateRecord?->bot_reply_message_id;
 
         if (! $user->canRecordFinance()) {
-            $this->messenger->sendToPlatform(
-                $platform,
-                $chatId,
-                "{$name} عزیز، ثبت تراکنش‌های #مالی فقط برای مدیریت اجرایی و بخش فروش فعال است. لطفاً رسید را برای مهرداد یا یوسف عزیز ارسال بفرمایید 🙏",
-                $messageId
-            );
+            $msg = "{$name} عزیز، ثبت تراکنش‌های #مالی فقط برای مدیریت اجرایی و بخش فروش فعال است. لطفاً رسید را برای مهرداد یا یوسف عزیز ارسال بفرمایید 🙏";
+            $this->messenger->editOrReplyAndMirror($platform, $chatId, $messageId, $botReplyId, $msg, false);
 
-            return;
+            return 'failed';
         }
 
-        if (Transaction::where('platform', $platform)->where('telegram_message_id', $messageId)->exists()) {
-            return;
+        $today = JalaliHelper::today()->toDateString();
+
+        // 1) Optimistic Draft Creation (Zero Data Loss even if AI fails)
+        $transaction = Transaction::firstOrCreate(
+            [
+                'platform' => $platform,
+                'telegram_message_id' => $messageId,
+            ],
+            [
+                'user_id' => $user->id,
+                'type' => Transaction::TYPE_EXPENSE,
+                'amount' => 0,
+                'category' => 'متفرقه',
+                'transaction_date' => $today,
+                'description' => $text,
+                'source' => $platform,
+                'ai_status' => Transaction::AI_STATUS_PENDING,
+            ]
+        );
+
+        if ($transaction->ai_status === Transaction::AI_STATUS_COMPLETED && $transaction->amount > 0) {
+            return 'completed';
+        }
+
+        // 2) Download & persist receipt photo immediately (or reuse persisted file on retry)
+        $imageData = $this->resolveReceiptImage($platform, $messageId, $imageFileId, $transaction, $updateRecord);
+
+        if ($imageFileId !== null && $imageData === null && blank($transaction->attachment)) {
+            $errMsg = "{$name} عزیز، دانلود تصویر فیش با خطا مواجه شد 🙏 لطفاً تصویر را دوباره ارسال کنید یا مبلغ را متنی بنویسید.";
+            $transaction->update(['ai_status' => Transaction::AI_STATUS_FAILED]);
+            $this->messenger->editOrReplyAndMirror($platform, $chatId, $messageId, $botReplyId, $errMsg, false);
+
+            return 'failed';
         }
 
         $categoriesList = implode('", "', Transaction::CATEGORIES);
-        $attachmentPath = null;
+        $directionAndTypesGuide = <<<PROMPT
+CRITICAL PERSIAN DIRECTION & ACCOUNTING RULES:
+1. The ONLY 3 farm partners are: "مهرداد" (Mehrdad Dindar), "کسرا" (Kasra), "یوسف" (Yousef). Everyone else (e.g. میلاد جهانبخشی, حسین رستمی, etc.) is an OUTSIDE person!
+2. DIRECTION OF "واریز" IN PERSIAN:
+   - "واریز به [نام شخص]" / "پرداخت به [نام شخص]" / "کارت به کارت به [نام شخص]" = MONEY GOING OUT of the farm card!
+   - ONLY "واریز به کارت کارگاه" / "واریز توسط [نام شخص]" / "دریافت از ..." = MONEY COMING IN to the farm card!
+3. STRICT 6-TYPE CLASSIFICATION:
+   - "income": operational sales of mealworm/superworm/frass/site orders.
+   - "expense": operational workshop expenses (خرید سبوس، خرید هویج، خرید سوپرورم، لیبل، چاپ، بسته‌بندی، سوخت، قبوض، حقوق و دستمزد، متفرقه).
+   - "capital_injection": ONLY when one of the 3 partners (مهرداد، کسرا، یوسف) injects money INTO the farm card.
+   - "partner_withdrawal": when money goes OUT from the farm card TO one of the 3 partners (مهرداد، کسرا، یوسف), including repaying their earlier advance/bran money (e.g. "واریز ۱ میلیون به مهرداد بابت کم کردن حساب پول سبوس").
+   - "debt_repayment": paying back a loan or debt to an OUTSIDE non-partner person (e.g. "واریز ۸ میلیون به حسین رستمی بابت بدهی تامین پول سبوس").
+   - "pass_through": intermediary / trust money received from an OUTSIDE person to buy equipment/trays on their behalf, or paying for that pass-through purchase (e.g. "واریز ۱۰ میلیون توسط میلاد جهانبخشی جهت تهیه توری مولد").
+4. If type is "capital_injection" or "partner_withdrawal", set `partner_name` to the involved partner strictly from ["مهرداد", "کسرا", "یوسف"], else null.
+5. `category` MUST be strictly one of: ["{$categoriesList}"]
+   - For "pass_through" use "امانی و واسطه‌ای".
+   - For "debt_repayment" use "تسویه قرض / بدهی".
+   - For "partner_withdrawal" use "برداشت شریک".
+6. Convert ALL amounts to Iranian Toman as an integer:
+   - If a receipt says "ریال" or "IRR", DIVIDE by 10!
+   - Informal shorthand: "200 تومن کرایه" = 200000, "4/500" = 4500000, "۲۵۰۰۰۰۰ تومان" = 2500000.
+   - If multiple items + final total ("جمعاً", "مجموعاً", "کل", "واریزی"), use ONLY the final settled total.
+7. If category is "خرید سبوس", extract `bran_bags` and `bran_kg`, else null.
+8. If type is "income", extract `customer_name`, `customer_phone`, `product_quantity_kg`, `deliver_at_workshop` (default true), else null.
 
-        if ($imageFileId !== null) {
-            $imageData = $this->fetchAndStoreReceiptImage($platform, $messageId, $imageFileId);
-
-            if ($imageData === null) {
-                $this->messenger->sendToPlatform(
-                    $platform,
-                    $chatId,
-                    "{$name} عزیز، دانلود تصویر فیش با خطا مواجه شد 🙏 لطفاً تصویر را دوباره ارسال کنید یا مبلغ را به صورت متنی بنویسید.",
-                    $messageId
-                );
-
-                return;
-            }
-
-            $attachmentPath = $imageData['path'];
-
-            $visionPrompt = <<<PROMPT
-You are a strict Iranian financial receipt & invoice OCR parser for an Iranian Mealworm Farm. Return STRICT JSON only.
-
-CRITICAL CURRENCY RULES (RIAL vs TOMAN):
-- Iranian POS slips and bank transfer screenshots often show amounts in ریال (Rial / IRR) OR تومان (Toman / IRT).
-- If the receipt says "ریال" or "IRR", DIVIDE by 10 to convert to Iranian Toman!
-- Always output `amount_toman` as an integer in Iranian Toman.
-- If user caption gives context (e.g. "خرید ۱۰ گونی سبوس" or "فروش ۵ کیلو لارو به آقای حسینی 0912..."), combine the caption with the receipt amount/details!
-- If multiple sub-items appear on an invoice, ALWAYS use the final settled total.
-- type MUST be one of: "income", "expense", "capital_injection", "partner_withdrawal"
-- category MUST be strictly one of: ["{$categoriesList}"]
-- If category is "خرید سبوس", extract bran_bags and bran_kg if mentioned, else null.
-- If type is "income" (a sale), extract customer_name, customer_phone, product_quantity_kg, and deliver_at_workshop (boolean, true unless delivery/shipping is mentioned), else null.
-- description: short clean Persian summary.
-
-Output JSON format:
-{"type":"expense","amount_toman":0,"category":"متفرقه","description":"","bran_bags":null,"bran_kg":null,"customer_name":null,"customer_phone":null,"product_quantity_kg":null,"deliver_at_workshop":true}
+Output STRICT JSON format only:
+{"type":"expense","amount_toman":0,"category":"متفرقه","partner_name":null,"description":"","bran_bags":null,"bran_kg":null,"customer_name":null,"customer_phone":null,"product_quantity_kg":null,"deliver_at_workshop":true}
 PROMPT;
 
+        if ($imageData !== null) {
             $parsed = $this->ai->extractJsonFromImage(
-                $visionPrompt,
+                "You are a strict Iranian financial receipt OCR & accounting parser.\n{$directionAndTypesGuide}",
                 $text,
                 $imageData['base64'],
                 $imageData['mime']
             );
         } else {
-            $systemPrompt = <<<PROMPT
-You are a strict Persian financial parser for an Iranian Mealworm Farm. Return STRICT JSON only.
-
-CRITICAL IRANIAN SHORTHAND & CURRENCY RULES:
-- All amounts MUST be converted to Iranian Toman as an integer.
-- Informal shorthand: "200 تومن کرایه" = 200000 Toman. "4500" or "4/500" or "۴.۵ میلیون" = 4500000 Toman. "۴ میلیون و ۷۰۰" = 4700000. "۵۰۰ هزار تومن" = 500000.
-- If the message lists multiple sub-items AND a final settled total ("جمعاً", "مجموعاً", "واریزی", "کل"), ALWAYS use ONLY the final settled total as amount_toman.
-- type MUST be one of:
-  - "income": operational sales (فروش لارو زنده، فروش لارو خشک، فروش سوپرورم، فروش فراس، درآمد عملیاتی)
-  - "expense": operational expenses (خرید سبوس، خرید هویج، خرید سوپرورم، سوخت، حقوق، بسته‌بندی، قبوض، متفرقه)
-  - "capital_injection": partner funding, capital injection, or petty cash replenishment (تامین سرمایه، واریز تنخواه، آورده شریک)
-  - "partner_withdrawal": partner taking money out for personal withdrawal (برداشت شریک)
-- category MUST be strictly one of: ["{$categoriesList}"]
-- If category is "خرید سبوس", extract bran_bags and bran_kg if mentioned, else null.
-- If type is "income" (a sale), extract:
-  - customer_name: buyer's name/shop if mentioned, else null
-  - customer_phone: buyer's phone number if mentioned, else null
-  - product_quantity_kg: sold weight in kg if mentioned, else null
-  - deliver_at_workshop: true if workshop pickup or unspecified, false if sent/delivered/پیک/ارسال
-- description: short clean Persian summary.
-
-Output JSON format:
-{"type":"expense","amount_toman":0,"category":"متفرقه","description":"","bran_bags":null,"bran_kg":null,"customer_name":null,"customer_phone":null,"product_quantity_kg":null,"deliver_at_workshop":true}
-PROMPT;
-
-            $parsed = $this->ai->extractJson($systemPrompt, $text);
+            $parsed = $this->ai->extractJson(
+                "You are a strict Persian financial parser for an Iranian Mealworm Farm.\n{$directionAndTypesGuide}",
+                $text
+            );
         }
 
         if ($parsed === null) {
-            if ($attachmentPath !== null) {
-                Storage::disk('public')->delete($attachmentPath);
+            $errCode = $this->ai->getLastError()['code'] ?? OpenRouterService::ERR_INVALID_JSON;
+            $retryable = in_array($errCode, [
+                OpenRouterService::ERR_RATE_LIMITED,
+                OpenRouterService::ERR_NETWORK,
+                OpenRouterService::ERR_PROVIDER,
+            ], true);
+
+            if ($retryable && $updateRecord !== null) {
+                return 'retry';
             }
 
+            $transaction->update(['ai_status' => Transaction::AI_STATUS_FAILED]);
             $errMsg = $this->ai->buildUserFriendlyErrorMessage(
                 $name,
-                "{$name} عزیز، مبلغ یا جزئیات فیش واضح نبود 🙏 لطفاً مبلغ دقیق را کنار #مالی بنویسید."
+                "{$name} عزیز، مبلغ یا جزئیات تراکنش واضح نبود 🙏 لطفاً مبلغ دقیق (به تومان) را کنار #مالی بنویسید."
             );
-            $this->messenger->sendToPlatform($platform, $chatId, $errMsg, $messageId);
+            $this->messenger->editOrReplyAndMirror($platform, $chatId, $messageId, $botReplyId, $errMsg, false);
 
-            return;
+            return 'failed';
         }
 
         if ((int) ($parsed['amount_toman'] ?? 0) <= 0) {
-            if ($attachmentPath !== null) {
-                Storage::disk('public')->delete($attachmentPath);
-            }
+            $transaction->delete();
+            $msg = "{$name} عزیز، مبلغ تراکنش مشخص نبود 🙏 لطفاً مبلغ دقیق (به تومان) را کنار #مالی بنویسید.";
+            $this->messenger->editOrReplyAndMirror($platform, $chatId, $messageId, $botReplyId, $msg, false);
 
-            $this->messenger->sendToPlatform(
-                $platform,
-                $chatId,
-                "{$name} عزیز، مبلغ تراکنش مشخص نبود 🙏 لطفاً مبلغ دقیق (به تومان) را بنویسید.",
-                $messageId
-            );
-
-            return;
+            return 'failed';
         }
 
-        $allowedTypes = [
-            Transaction::TYPE_INCOME,
-            Transaction::TYPE_EXPENSE,
-            Transaction::TYPE_CAPITAL_INJECTION,
-            Transaction::TYPE_PARTNER_WITHDRAWAL,
-        ];
-
+        $allowedTypes = array_keys(Transaction::typeLabels());
         $type = in_array($parsed['type'] ?? '', $allowedTypes, true)
             ? $parsed['type']
             : Transaction::TYPE_EXPENSE;
 
         $category = in_array($parsed['category'] ?? '', Transaction::CATEGORIES, true)
             ? $parsed['category']
-            : 'متفرقه';
+            : match ($type) {
+                Transaction::TYPE_PASS_THROUGH => 'امانی و واسطه‌ای',
+                Transaction::TYPE_DEBT_REPAYMENT => 'تسویه قرض / بدهی',
+                Transaction::TYPE_PARTNER_WITHDRAWAL => 'برداشت شریک',
+                Transaction::TYPE_CAPITAL_INJECTION => 'تامین سرمایه / تنخواه',
+                default => 'متفرقه',
+            };
 
         $amount = (int) $parsed['amount_toman'];
-        $today = JalaliHelper::today()->toDateString();
 
-        $transaction = Transaction::create([
-            'user_id' => $user->id,
-            'platform' => $platform,
+        // Attribute partner capital/withdrawal to the actual named partner so settlement stays exact
+        $ownerUserId = $user->id;
+        if (in_array($type, [Transaction::TYPE_CAPITAL_INJECTION, Transaction::TYPE_PARTNER_WITHDRAWAL], true) && filled($parsed['partner_name'] ?? null)) {
+            $namedPartner = User::where('persian_name', trim((string) $parsed['partner_name']))
+                ->orWhere('name', trim((string) $parsed['partner_name']))
+                ->first();
+            if ($namedPartner) {
+                $ownerUserId = $namedPartner->id;
+            }
+        }
+
+        $transaction->update([
+            'user_id' => $ownerUserId,
             'type' => $type,
             'amount' => $amount,
             'category' => $category,
-            'transaction_date' => $today,
             'description' => $parsed['description'] ?: $text,
-            'attachment' => $attachmentPath,
-            'source' => $platform,
-            'telegram_message_id' => $messageId,
+            'ai_status' => Transaction::AI_STATUS_COMPLETED,
         ]);
 
+        // Idempotent bran stock increase
         $branAddedKg = 0.0;
-        if ($category === 'خرید سبوس') {
+        if ($category === 'خرید سبوس' && ! InventoryMovement::where('reference_type', 'transaction')->where('reference_id', $transaction->id)->exists()) {
             $branBagKg = (float) config('farm.units.bran_bag_kg', 33.0);
             $branAddedKg = round(
                 max(0, (float) ($parsed['bran_kg'] ?? 0)) + (max(0, (float) ($parsed['bran_bags'] ?? 0)) * $branBagKg),
@@ -207,7 +219,6 @@ PROMPT;
             }
         }
 
-        // Auto-register Customer + Order on operational sales for 15-day SMS & CRM
         $orderSyncResult = null;
         if ($type === Transaction::TYPE_INCOME) {
             $qtyKg = isset($parsed['product_quantity_kg']) && is_numeric($parsed['product_quantity_kg'])
@@ -224,27 +235,36 @@ PROMPT;
             );
         }
 
-        $typeIcon = match ($type) {
-            Transaction::TYPE_INCOME => '💚',
-            Transaction::TYPE_CAPITAL_INJECTION => '🏦',
-            Transaction::TYPE_PARTNER_WITHDRAWAL => '💼',
-            default => '🧾',
-        };
+        $reply = self::formatTransactionCard($transaction, $user->respectfulName(), $branAddedKg, $orderSyncResult);
+        $replyMarkup = self::buildCorrectionKeyboard($transaction->id);
 
-        $formattedAmount = JalaliHelper::formatToman($amount);
-        $typeLabel = Transaction::typeLabel($type);
-        $jalaliDate = JalaliHelper::toJalaliDate($today);
+        $this->messenger->editOrReplyAndMirror($platform, $chatId, $messageId, $botReplyId, $reply, true, $replyMarkup);
+        $this->memory->rememberTurn($platform, $externalUserId, $user, '#مالی', $text, strip_tags($reply));
+
+        return 'completed';
+    }
+
+    public static function formatTransactionCard(
+        Transaction $transaction,
+        string $recorderName,
+        float $branAddedKg = 0.0,
+        ?array $orderSyncResult = null
+    ): string {
+        $typeIcon = Transaction::typeIcon($transaction->type);
+        $formattedAmount = JalaliHelper::formatToman((int) $transaction->amount);
+        $typeLabel = Transaction::typeLabel($transaction->type);
+        $jalaliDate = JalaliHelper::toJalaliDate($transaction->transaction_date ?? $transaction->created_at);
 
         $lines = [
-            "{$typeIcon} <b>تراکنش مالی ثبت شد</b> ({$jalaliDate})",
-            '👤 <b>ثبت‌کننده:</b> ' . TelegramBotService::escape($name),
+            "{$typeIcon} <b>تراکنش مالی ثبت شد</b> (#{$transaction->id} | {$jalaliDate})",
+            '👤 <b>ثبت‌کننده:</b> ' . TelegramBotService::escape($recorderName),
             '📂 <b>نوع:</b> ' . TelegramBotService::escape($typeLabel),
-            '🏷 <b>دسته‌بندی:</b> ' . TelegramBotService::escape($category),
+            '🏷 <b>دسته‌بندی:</b> ' . TelegramBotService::escape((string) $transaction->category),
             '💰 <b>مبلغ:</b> <b>' . TelegramBotService::escape($formattedAmount) . '</b>',
             '📝 <b>شرح:</b> ' . TelegramBotService::escape((string) $transaction->description),
         ];
 
-        if ($attachmentPath !== null) {
+        if (filled($transaction->attachment)) {
             $lines[] = '📎 <b>تصویر فیش:</b> به پرونده تراکنش در پنل پیوست شد ✅';
         }
         if ($branAddedKg > 0) {
@@ -258,27 +278,61 @@ PROMPT;
 
             $lines[] = "🛍 <b>سفارش #{$orderSyncResult['order_id']}</b> برای مشتری «"
                 . TelegramBotService::escape($orderSyncResult['customer_name']) . "» ثبت شد ({$smsHint})";
-        } elseif ($type === Transaction::TYPE_INCOME) {
+        } elseif ($transaction->type === Transaction::TYPE_INCOME) {
             $lines[] = '<i>💡 نکته: اگر نام و موبایل خریدار را کنار فروش بنویسید، مشتری و پیامک ۱۵ روزه خودکار ثبت می‌شوند.</i>';
         }
 
-        $reply = implode("\n", $lines);
-        $this->messenger->replyAndMirror($platform, $chatId, $messageId, $reply);
-
-        $this->memory->rememberTurn($platform, $externalUserId, $user, '#مالی', $text, strip_tags($reply));
+        return implode("\n", $lines);
     }
 
-    private function fetchAndStoreReceiptImage(string $platform, int $messageId, string $fileId): ?array
+    public static function buildCorrectionKeyboard(int $transactionId): array
     {
-        $bytes = $this->messenger->downloadFile($platform, $fileId);
+        return [
+            'inline_keyboard' => [
+                [
+                    ['text' => '🧾 هزینه', 'callback_data' => "tx:type:{$transactionId}:expense"],
+                    ['text' => '💚 درآمد', 'callback_data' => "tx:type:{$transactionId}:income"],
+                    ['text' => '💼 برداشت شریک', 'callback_data' => "tx:type:{$transactionId}:partner_withdrawal"],
+                ],
+                [
+                    ['text' => '🤝 امانی', 'callback_data' => "tx:type:{$transactionId}:pass_through"],
+                    ['text' => '💳 تسویه بدهی', 'callback_data' => "tx:type:{$transactionId}:debt_repayment"],
+                    ['text' => '🗑 حذف', 'callback_data' => "tx:delete:{$transactionId}"],
+                ],
+            ],
+        ];
+    }
 
+    private function resolveReceiptImage(
+        string $platform,
+        int $messageId,
+        ?string $fileId,
+        Transaction $transaction,
+        ?TelegramUpdate $updateRecord
+    ): ?array {
+        $existingPath = $transaction->attachment ?: $updateRecord?->attachment_path;
+
+        if (filled($existingPath) && Storage::disk('public')->exists($existingPath)) {
+            $bytes = Storage::disk('public')->get($existingPath);
+            $mime = (string) (new finfo(FILEINFO_MIME_TYPE))->buffer($bytes);
+
+            return [
+                'path' => $existingPath,
+                'mime' => $mime ?: 'image/jpeg',
+                'base64' => base64_encode($bytes),
+            ];
+        }
+
+        if ($fileId === null) {
+            return null;
+        }
+
+        $bytes = $this->messenger->downloadFile($platform, $fileId);
         if ($bytes === null || strlen($bytes) === 0 || strlen($bytes) > self::MAX_IMAGE_BYTES) {
             return null;
         }
 
-        $finfo = new finfo(FILEINFO_MIME_TYPE);
-        $mime = (string) $finfo->buffer($bytes);
-
+        $mime = (string) (new finfo(FILEINFO_MIME_TYPE))->buffer($bytes);
         $extMap = [
             'image/jpeg' => 'jpg',
             'image/png' => 'png',
@@ -290,10 +344,11 @@ PROMPT;
             return null;
         }
 
-        $ext = $extMap[$mime];
-        $path = "transactions/receipt_{$platform}_{$messageId}_" . uniqid('', true) . ".{$ext}";
-
+        $path = "transactions/receipt_{$platform}_{$messageId}_" . uniqid('', true) . ".{$extMap[$mime]}";
         Storage::disk('public')->put($path, $bytes);
+
+        $transaction->update(['attachment' => $path]);
+        $updateRecord?->update(['attachment_path' => $path]);
 
         return [
             'path' => $path,
