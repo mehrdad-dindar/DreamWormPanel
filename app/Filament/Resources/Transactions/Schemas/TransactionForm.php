@@ -76,8 +76,15 @@ class TransactionForm
                                     ->shouldDeleteOnEdit(false),
                             ]),
                     ]),
-                Hidden::make('user_id')
-                    ->default(auth()->id()),
+                Select::make('user_id')
+                    ->label('ثبت‌کننده / شریک مرتبط')
+                    ->relationship('user', 'name')
+                    ->default(auth()->id())
+                    ->searchable()
+                    ->preload()
+                    ->disabled(fn () => ! (auth()->user()?->canAssignTasks() ?? false))
+                    ->dehydrated()
+                    ->required(),
                 Hidden::make('source')
                     ->default('panel'),
             ]);

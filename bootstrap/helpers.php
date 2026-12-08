@@ -1,8 +1,8 @@
 <?php
 
-
 use App\Models\WorkSession;
 use Carbon\Carbon;
+use Illuminate\Support\Facades\Cache;
 
 function verifySignature(string $payload, ?string $signatureHeader, ?string $secret): bool
 {
@@ -11,18 +11,21 @@ function verifySignature(string $payload, ?string $signatureHeader, ?string $sec
     return hash_equals($hash, $signatureHeader);
 }
 
-function vertaToCarbon($method, int $value = 2, $ttl = 3600)
+function vertaToCarbon($method, int $value = 2, $ttl = 60)
 {
-    $cacheKey = "verta_to_carbon_{$method}{$value}";
+    if ($method === 'now') {
+        return (new Verta())->toCarbon();
+    }
 
-    return Cache::remember($cacheKey, $ttl, function () use ($method,$value) {
+    $todayKey = now()->toDateString();
+    $cacheKey = "verta_to_carbon_{$todayKey}_{$method}_{$value}";
+
+    return Cache::remember($cacheKey, $ttl, function () use ($method, $value) {
         $verta = new Verta();
 
         switch ($method) {
             case 'startMonth':
                 return $verta->startMonth()->toCarbon();
-            case 'now':
-                return $verta->toCarbon();
             case 'endMonth':
                 return $verta->endMonth()->toCarbon();
             case 'startDay':
@@ -37,7 +40,7 @@ function vertaToCarbon($method, int $value = 2, $ttl = 3600)
     });
 }
 
-if (!function_exists('formatMinutesToPersian')) {
+if (! function_exists('formatMinutesToPersian')) {
     /**
      * تبدیل تعداد دقایق به رشتهٔ فارسی مانند "۳ ساعت و ۱۲ دقیقه"
      */
@@ -62,26 +65,26 @@ if (!function_exists('formatMinutesToPersian')) {
     }
 }
 
-if (!function_exists('diffHours')) {
+if (! function_exists('diffHours')) {
     function diffHours(WorkSession $workSession): string
     {
-        if (!$workSession->start_time || !$workSession->end_time) {
+        if (! $workSession->start_time || ! $workSession->end_time) {
             return '0 دقیقه';
         }
 
         $minutes = Carbon::parse($workSession->start_time)
-            ->diffInMinutes($workSession->end_time); // ممکن است منفی باشد
+            ->diffInMinutes($workSession->end_time);
 
         return formatMinutesToPersian(abs($minutes));
     }
 }
 
-if (!function_exists('sumHours')) {
+if (! function_exists('sumHours')) {
     function sumHours($sessions): string
     {
         $totalMinutes = collect($sessions)
-            ->filter(fn($item) => $item->start_time && $item->end_time)
-            ->sum(fn($item) => Carbon::parse($item->start_time)->diffInMinutes($item->end_time));
+            ->filter(fn ($item) => $item->start_time && $item->end_time)
+            ->sum(fn ($item) => Carbon::parse($item->start_time)->diffInMinutes($item->end_time));
 
         return formatMinutesToPersian(abs($totalMinutes));
     }
