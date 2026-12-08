@@ -47,6 +47,9 @@ class TelegramCommandRouter
         $repliedText = $message['reply_to_message']['text']
             ?? $message['reply_to_message']['caption']
             ?? null;
+        $replyToMessageId = isset($message['reply_to_message']['message_id'])
+            ? (int) $message['reply_to_message']['message_id']
+            : null;
         $imageFileId = $this->extractImageFileId($message);
 
         if ($chatId === 0 || $messageId === 0 || $externalUserId === 0) {
@@ -86,6 +89,7 @@ class TelegramCommandRouter
 
         return match ($hashtag) {
             '#start' => $this->runAndComplete(fn () => $this->alexHandler->handleStart($user, $platform, $chatId, $messageId)),
+            '#tx_note' => $this->runAndComplete(fn () => $this->callbackHandler->handleNoteReply($user, $platform, $externalUserId, $chatId, $messageId, $replyToMessageId, $text)),
             '#الکس' => $this->runAndComplete(fn () => $this->alexHandler->handleConversation($user, $platform, $externalUserId, $text, $chatId, $messageId, is_string($repliedText) ? $repliedText : null)),
             '#انجام' => $this->runAndComplete(fn () => $this->taskCompleteHandler->handle($user, $platform, $text, $chatId, $messageId)),
             '#گزارش' => $this->reportHandler->handle($user, $platform, $externalUserId, $text, $chatId, $messageId, $updateRecord),

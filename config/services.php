@@ -48,6 +48,12 @@ return [
         'mirror_cross_platform' => (bool) env('MESSENGER_MIRROR_CROSS_PLATFORM', true),
     ],
 
+    'bank_sms' => [
+        'secret' => env('BANK_SMS_WEBHOOK_SECRET'),
+        'default_sender' => env('BANK_SMS_DEFAULT_SENDER', 'B.QMEHRIRAN'),
+        'default_account_number' => env('BANK_SMS_DEFAULT_ACCOUNT', '301470009932893001'),
+    ],
+
     'openrouter' => [
         'api_key' => env('OPENROUTER_API_KEY'),
         'base_url' => env('OPENROUTER_BASE_URL', 'https://openrouter.ai/api/v1'),

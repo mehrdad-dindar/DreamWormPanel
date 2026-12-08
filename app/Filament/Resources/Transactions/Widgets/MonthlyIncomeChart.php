@@ -3,58 +3,53 @@
 namespace App\Filament\Resources\Transactions\Widgets;
 
 use App\Models\Transaction;
-use Exception;
+use App\Support\JalaliHelper;
 use Filament\Widgets\ChartWidget;
 use Illuminate\Support\Facades\Cache;
 
 class MonthlyIncomeChart extends ChartWidget
 {
-    protected ?string $heading = 'نمودار درآمد عملیاتی ماه جاری';
+    protected ?string $heading = 'نمودار درآمد عملیاتی ۳۰ روز اخیر';
     protected string $color = 'success';
     protected ?int $total = null;
 
-    /**
-     * @throws Exception
-     */
     public function boot(): void
     {
-        $this->total = (int) Transaction::query()
-            ->where('type', Transaction::TYPE_INCOME)
-            ->where('created_at', '>=', verta()->startMonth()->toCarbon())
+        $startOfMonth = verta()->startMonth()->toCarbon()->timezone(JalaliHelper::TIMEZONE)->toDateString();
+
+        $this->total = (int) Transaction::operationalIncome()
+            ->whereDate('transaction_date', '>=', $startOfMonth)
             ->sum('amount');
     }
 
     public function getDescription(): ?string
     {
-        return 'مجموع درآمد عملیاتی ' . verta()->format('F') . ' ماه : ' . number_format((int) $this->total) . ' تومان';
+        return 'مجموع درآمد عملیاتی ' . verta()->format('F') . ' ماه : ' . JalaliHelper::formatToman((int) $this->total);
     }
 
-    /**
-     * @throws Exception
-     */
     protected function getData(): array
     {
-        $data = Cache::remember('monthly-income-chart-data', 60, function () {
-            return Transaction::query()
-                ->where('type', Transaction::TYPE_INCOME)
-                ->where('created_at', '>=', verta()->startMonth()->toCarbon())
-                ->selectRaw('DATE(created_at) as day, SUM(amount) as total')
-                ->groupBy(['day'])
+        $end = JalaliHelper::today();
+        $start = $end->copy()->subDays(29);
+
+        $data = Cache::remember("monthly-income-chart-data-{$end->toDateString()}", 30, function () use ($start, $end) {
+            return Transaction::operationalIncome()
+                ->whereDate('transaction_date', '>=', $start->toDateString())
+                ->whereDate('transaction_date', '<=', $end->toDateString())
+                ->selectRaw('DATE(transaction_date) as day, SUM(amount) as total')
+                ->groupBy('day')
                 ->orderBy('day')
                 ->pluck('total', 'day')
                 ->toArray();
         });
 
-        $start = vertaToCarbon('subDays', 30, ttl: 60 * 60 * 24);
-        $end = vertaToCarbon('now', ttl: 60 * 60 * 24);
-
         $days = [];
-        for ($date = $start->copy(); $date <= $end; $date->addDay()) {
+        for ($date = $start->copy(); $date->lte($end); $date->addDay()) {
             $days[$date->toDateString()] = 0;
         }
 
         foreach ($data as $day => $total) {
-            $days[$day] = $total;
+            $days[$day] = (int) $total;
         }
 
         $labels = array_map(fn ($item) => verta($item)->format('d F'), array_keys($days));

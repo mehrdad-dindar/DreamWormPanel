@@ -8,6 +8,7 @@ use App\Services\MessengerService;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 
 class BaleWebhookController extends Controller
 {
@@ -114,6 +115,18 @@ class BaleWebhookController extends Controller
             if (preg_match('/(?:^|\s)' . preg_quote($hashtag, '/') . '(?=\s|$|[:،.])/u', $text) === 1) {
                 return $hashtag;
             }
+        }
+
+        $chatId = (int) ($message['chat']['id'] ?? 0);
+        $userId = (int) ($message['from']['id'] ?? 0);
+        $replyToId = (int) ($message['reply_to_message']['message_id'] ?? 0);
+
+        if ($replyToId > 0 && Cache::has("tx_note_prompt:" . MessengerService::PLATFORM_BALE . ":{$chatId}:{$replyToId}")) {
+            return '#tx_note';
+        }
+
+        if ($userId > 0 && Cache::has("tx_note_user:" . MessengerService::PLATFORM_BALE . ":{$chatId}:{$userId}")) {
+            return '#tx_note';
         }
 
         $botUsername = ltrim((string) config('services.bale.username', ''), '@');

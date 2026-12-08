@@ -2,20 +2,24 @@
 
 namespace App\Services\Telegram\Handlers;
 
+use App\Models\BankSmsLog;
 use App\Models\InventoryMovement;
 use App\Models\Task;
 use App\Models\Transaction;
 use App\Models\User;
+use App\Services\BankSmsService;
 use App\Services\BreedingEngineService;
 use App\Services\MessengerService;
 use App\Services\TelegramBotService;
 use App\Support\JalaliHelper;
+use Illuminate\Support\Facades\Cache;
 
 class CallbackQueryHandler
 {
     public function __construct(
         private readonly BreedingEngineService $engine,
         private readonly MessengerService $messenger,
+        private readonly BankSmsService $bankSms,
     ) {}
 
     public function handle(string $platform, array $callbackQuery): void
@@ -53,6 +57,31 @@ class CallbackQueryHandler
             }
         }
 
+        if (str_starts_with($data, 'tx:cat:')) {
+            $parts = explode(':', $data);
+            if (count($parts) === 4) {
+                $this->categorizeBankSmsTransaction($user, $platform, $callbackId, $chatId, $messageId, (int) $parts[2], $parts[3]);
+
+                return;
+            }
+        }
+
+        if (str_starts_with($data, 'tx:note:')) {
+            $txId = (int) substr($data, strlen('tx:note:'));
+            $this->promptForTransactionNote($user, $platform, $externalUserId, $callbackId, $chatId, $messageId, $txId);
+
+            return;
+        }
+
+        if (str_starts_with($data, 'tx:merge:')) {
+            $parts = explode(':', $data);
+            if (count($parts) === 4) {
+                $this->mergeBankSmsTransaction($user, $platform, $callbackId, $chatId, $messageId, (int) $parts[2], (int) $parts[3]);
+
+                return;
+            }
+        }
+
         if (str_starts_with($data, 'tx:delete:')) {
             $txId = (int) substr($data, strlen('tx:delete:'));
             $this->deleteTransaction($user, $platform, $callbackId, $chatId, $messageId, $txId);
@@ -67,6 +96,218 @@ class CallbackQueryHandler
             'farm:pupation' => $this->sendPupation($user, $platform, $callbackId, $chatId, $messageId),
             default => $this->messenger->answerCallbackQuery($platform, $callbackId, 'دستور نامعتبر است.'),
         };
+    }
+
+    private function categorizeBankSmsTransaction(
+        User $user,
+        string $platform,
+        string $callbackId,
+        int $chatId,
+        int $messageId,
+        int $transactionId,
+        string $slug
+    ): void {
+        if (! $user->canManageBankSmsCallbacks()) {
+            $this->messenger->answerCallbackQuery($platform, $callbackId, 'فقط مدیران و شرکا مجاز به دسته‌بندی پیامک بانکی هستند.', true);
+
+            return;
+        }
+
+        $mapping = BankSmsService::SLUG_MAP[$slug] ?? null;
+        $transaction = Transaction::with(['user', 'bankSmsLog.bankAccount'])->find($transactionId);
+
+        if (! $transaction || ! $mapping) {
+            $this->messenger->answerCallbackQuery($platform, $callbackId, 'تراکنش یا دسته‌بندی پیدا نشد.', true);
+
+            return;
+        }
+
+        $transaction->update([
+            'type' => $mapping['type'],
+            'category' => $mapping['category'],
+        ]);
+
+        $footer = "\n\n🏷 <i>دسته‌بندی به «"
+            . TelegramBotService::escape($mapping['category'])
+            . '» توسط '
+            . TelegramBotService::escape($user->respectfulName())
+            . ' بروزرسانی شد</i>';
+
+        $this->messenger->answerCallbackQuery($platform, $callbackId, "دسته‌بندی «{$mapping['category']}» ثبت شد ✅");
+
+        $freshTx = $transaction->fresh(['user', 'bankSmsLog.bankAccount']);
+        if ($freshTx?->bankSmsLog) {
+            $this->bankSms->syncCardAcrossPlatforms($freshTx, $footer);
+
+            return;
+        }
+
+        $card = FinanceHashtagHandler::formatTransactionCard($freshTx, $freshTx->user?->respectfulName() ?? $user->respectfulName());
+        $this->messenger->editMessage($platform, $chatId, $messageId, $card . $footer, FinanceHashtagHandler::buildCorrectionKeyboard($transactionId));
+    }
+
+    private function promptForTransactionNote(
+        User $user,
+        string $platform,
+        int $externalUserId,
+        string $callbackId,
+        int $chatId,
+        int $messageId,
+        int $transactionId
+    ): void {
+        if (! $user->canManageBankSmsCallbacks()) {
+            $this->messenger->answerCallbackQuery($platform, $callbackId, 'دسترسی ثبت توضیح برای شما فعال نیست.', true);
+
+            return;
+        }
+
+        $transaction = Transaction::find($transactionId);
+        if (! $transaction) {
+            $this->messenger->answerCallbackQuery($platform, $callbackId, 'این تراکنش پیدا نشد.', true);
+
+            return;
+        }
+
+        $mention = TelegramBotService::mentionTag($user);
+        $amountText = JalaliHelper::formatToman((int) $transaction->amount);
+
+        $promptText = "✏️ {$mention}، لطفاً <b>توضیح</b> مربوط به تراکنش <code>#{$transaction->id}</code> ({$amountText}) را در پاسخ (Reply) به همین پیام ارسال بفرمایید:";
+
+        $replyMarkup = $platform === MessengerService::PLATFORM_TELEGRAM
+            ? ['force_reply' => true, 'selective' => true]
+            : null;
+
+        $this->messenger->answerCallbackQuery($platform, $callbackId, 'لطفاً توضیح را ارسال بفرمایید ✏️');
+        $sent = $this->messenger->sendToPlatform($platform, $chatId, $promptText, $messageId, $replyMarkup);
+        $promptMessageId = MessengerService::extractSentMessageId($sent);
+
+        $context = [
+            'tx_id' => $transaction->id,
+            'card_message_id' => $messageId,
+            'prompt_message_id' => $promptMessageId,
+            'user_id' => $user->id,
+        ];
+
+        $ttl = now()->addMinutes(20);
+        if ($promptMessageId !== null) {
+            Cache::put("tx_note_prompt:{$platform}:{$chatId}:{$promptMessageId}", $context, $ttl);
+        }
+        Cache::put("tx_note_user:{$platform}:{$chatId}:{$externalUserId}", $context, $ttl);
+    }
+
+    public function handleNoteReply(
+        User $user,
+        string $platform,
+        int $externalUserId,
+        int $chatId,
+        int $messageId,
+        ?int $replyToMessageId,
+        string $text
+    ): void {
+        $promptKey = $replyToMessageId
+            ? "tx_note_prompt:{$platform}:{$chatId}:{$replyToMessageId}"
+            : null;
+        $userKey = "tx_note_user:{$platform}:{$chatId}:{$externalUserId}";
+
+        $context = ($promptKey ? Cache::get($promptKey) : null) ?? Cache::get($userKey);
+
+        if (! is_array($context) || empty($context['tx_id'])) {
+            return;
+        }
+
+        if ($promptKey) {
+            Cache::forget($promptKey);
+        }
+        if (! empty($context['prompt_message_id'])) {
+            Cache::forget("tx_note_prompt:{$platform}:{$chatId}:{$context['prompt_message_id']}");
+        }
+        Cache::forget($userKey);
+
+        $transaction = Transaction::with(['user', 'bankSmsLog.bankAccount'])->find((int) $context['tx_id']);
+        if (! $transaction) {
+            $this->messenger->sendToPlatform($platform, $chatId, '⚠️ تراکنش مورد نظر دیگر در سیستم وجود ندارد.', $messageId);
+
+            return;
+        }
+
+        $cleanNote = trim($text);
+        if ($cleanNote === '') {
+            return;
+        }
+
+        $transaction->update([
+            'description' => $cleanNote,
+        ]);
+
+        $footer = "\n\n✏️ <i>توضیح توسط " . TelegramBotService::escape($user->respectfulName()) . ' ثبت شد ✅</i>';
+        $freshTx = $transaction->fresh(['user', 'bankSmsLog.bankAccount']);
+
+        if ($freshTx?->bankSmsLog) {
+            $this->bankSms->syncCardAcrossPlatforms($freshTx, $footer);
+        } elseif (! empty($context['card_message_id'])) {
+            $card = FinanceHashtagHandler::formatTransactionCard($freshTx, $freshTx->user?->respectfulName() ?? $user->respectfulName());
+            $this->messenger->editMessage(
+                $platform,
+                $chatId,
+                (int) $context['card_message_id'],
+                $card . $footer,
+                FinanceHashtagHandler::buildCorrectionKeyboard($freshTx->id)
+            );
+        }
+
+        $this->messenger->sendToPlatform(
+            $platform,
+            $chatId,
+            "✅ توضیح تراکنش <code>#{$transaction->id}</code> ثبت و در تلگرام، بله و پنل بروزرسانی شد.",
+            $messageId
+        );
+    }
+
+    private function mergeBankSmsTransaction(
+        User $user,
+        string $platform,
+        string $callbackId,
+        int $chatId,
+        int $messageId,
+        int $bankTxId,
+        int $existingTxId
+    ): void {
+        if (! $user->canManageBankSmsCallbacks()) {
+            $this->messenger->answerCallbackQuery($platform, $callbackId, 'فقط مدیران و شرکا مجاز به ادغام تراکنش هستند.', true);
+
+            return;
+        }
+
+        $bankTx = Transaction::with('bankSmsLog')->find($bankTxId);
+        $existingTx = Transaction::find($existingTxId);
+
+        if (! $bankTx || ! $existingTx) {
+            $this->messenger->answerCallbackQuery($platform, $callbackId, 'یکی از تراکنش‌ها یافت نشد یا قبلاً ادغام/حذف شده است.', true);
+
+            return;
+        }
+
+        $log = $bankTx->bankSmsLog;
+        $amountText = JalaliHelper::formatToman((int) $existingTx->amount);
+        $this->bankSms->mergeWithExisting($bankTx, $existingTx, $user);
+
+        $mention = TelegramBotService::mentionTag($user);
+        $mergedText = "🔗 <b>تطبیق و ادغام موفق</b>\n"
+            . "پیامک بانکی با تراکنش موجود <code>#{$existingTx->id}</code> ({$amountText} - «"
+            . TelegramBotService::escape((string) $existingTx->category)
+            . "») ادغام شد و رکورد تکراری <code>#{$bankTxId}</code> توسط {$mention} حذف گردید ✅";
+
+        $this->messenger->answerCallbackQuery($platform, $callbackId, "با تراکنش #{$existingTx->id} ادغام شد ✅");
+
+        if ($log?->telegram_chat_id && $log->telegram_message_id) {
+            app(TelegramBotService::class)->editMessageText($log->telegram_chat_id, $log->telegram_message_id, $mergedText, 'HTML', ['inline_keyboard' => []]);
+        }
+        if ($log?->bale_chat_id && $log->bale_message_id) {
+            app(\App\Services\BaleBotService::class)->editMessageText($log->bale_chat_id, $log->bale_message_id, $mergedText, ['inline_keyboard' => []]);
+        }
+        if (! $log) {
+            $this->messenger->editMessage($platform, $chatId, $messageId, $mergedText, ['inline_keyboard' => []]);
+        }
     }
 
     private function reclassifyTransaction(
@@ -119,17 +360,25 @@ class CallbackQueryHandler
         int $messageId,
         int $transactionId
     ): void {
-        if (! $user->canRecordFinance()) {
-            $this->messenger->answerCallbackQuery($platform, $callbackId, 'فقط مدیر اجرایی و بخش فروش اجازه حذف تراکنش دارند.', true);
+        if (! $user->canManageBankSmsCallbacks()) {
+            $this->messenger->answerCallbackQuery($platform, $callbackId, 'شما اجازه حذف تراکنش را ندارید.', true);
 
             return;
         }
 
-        $transaction = Transaction::find($transactionId);
+        $transaction = Transaction::with('bankSmsLog')->find($transactionId);
         if (! $transaction) {
             $this->messenger->answerCallbackQuery($platform, $callbackId, 'این تراکنش قبلاً حذف شده است.');
 
             return;
+        }
+
+        $log = $transaction->bankSmsLog;
+        if ($log) {
+            $log->update([
+                'transaction_id' => null,
+                'status' => BankSmsLog::STATUS_DELETED,
+            ]);
         }
 
         InventoryMovement::where('reference_type', 'transaction')->where('reference_id', $transaction->id)->delete();
@@ -137,14 +386,19 @@ class CallbackQueryHandler
         $transaction->delete();
 
         $mention = TelegramBotService::mentionTag($user);
+        $deletedText = "🗑 <b>تراکنش #{$transactionId}</b> ({$amountText}) توسط {$mention} از سیستم حذف شد.";
+
         $this->messenger->answerCallbackQuery($platform, $callbackId, "تراکنش #{$transactionId} حذف شد 🗑");
-        $this->messenger->editMessage(
-            $platform,
-            $chatId,
-            $messageId,
-            "🗑 <b>تراکنش #{$transactionId}</b> ({$amountText}) توسط {$mention} از سیستم حذف شد.",
-            ['inline_keyboard' => []]
-        );
+
+        if ($log?->telegram_chat_id && $log->telegram_message_id) {
+            app(TelegramBotService::class)->editMessageText($log->telegram_chat_id, $log->telegram_message_id, $deletedText, 'HTML', ['inline_keyboard' => []]);
+        }
+        if ($log?->bale_chat_id && $log->bale_message_id) {
+            app(\App\Services\BaleBotService::class)->editMessageText($log->bale_chat_id, $log->bale_message_id, $deletedText, ['inline_keyboard' => []]);
+        }
+        if (! $log) {
+            $this->messenger->editMessage($platform, $chatId, $messageId, $deletedText, ['inline_keyboard' => []]);
+        }
     }
 
     private function sendFarmStatus(User $user, string $platform, string $callbackId, int $chatId, int $messageId): void

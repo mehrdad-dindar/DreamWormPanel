@@ -197,4 +197,14 @@ class User extends Authenticatable implements FilamentUser, HasMedia, HasAvatar
     {
         return $this->hasOne(PartnerProfile::class);
     }
+
+    public function canManageBankSmsCallbacks(): bool
+    {
+        return $this->hasAnyRole([
+            self::ROLE_SUPERVISOR,
+            self::ROLE_SALES,
+            self::ROLE_PARTNER,
+            'super_admin',
+        ]);
+    }
 }

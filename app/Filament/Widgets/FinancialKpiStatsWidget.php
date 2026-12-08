@@ -12,6 +12,15 @@ class FinancialKpiStatsWidget extends StatsOverviewWidget
     protected static ?int $sort = 2;
     protected ?string $heading = 'شاخص‌های مالی ماه جاری (تفکیک‌شده از سرمایه شرکا)';
 
+    public static function canView(): bool
+    {
+        return auth()->user()?->hasAnyRole([
+            'super_admin',
+            \App\Models\User::ROLE_SUPERVISOR,
+            \App\Models\User::ROLE_SALES,
+            \App\Models\User::ROLE_PARTNER,
+        ]) ?? false;
+    }
     protected function getStats(): array
     {
         $startOfMonth = verta()->startMonth()->toCarbon()->toDateString();
